@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A published release of Colia, tested from its .dmg on a clean Mac: install, first start, first task, removal, upgrade.
 
-    python3 test.py --new v0.1.0-preview.2 --old v0.1.0-preview.1 OUT     on a Mac GitHub lends (mac.yml beside this)
+    python3 test.py --new v0.1.0-preview.2 --old v0.1.0-preview.1 OUT     on a Mac GitHub lends (release-test-mac.yml)
     python3 test.py --new … --here OUT                                    only what installs and starts nothing
 
 It installs, starts and removes Colia for real, so it refuses any Mac but GitHub's own; `--here` stops after the package.
@@ -9,13 +9,13 @@ It works as a person does: the window is read and pressed through accessibility 
 (`claude` beside this), the project is made up. Three parts stand on their own, so a fault in one does not hide another:
 
 - **package**: the files of both chips against the sums on the release's page, the image, the seal, the parts and their
-  chip; then the same check on two copies broken on purpose, which has to stop at the right step;
+  chip; then the same check on three copies broken on purpose, which has to stop at the right step;
 - **first**: Gatekeeper, the first start without Claude Code, then with it: a folder, Set up, the first task until it
   waits for the person, the phone page; at the end `colia uninstall`: what it promises to remove is gone, the work stays;
 - **upgrade**: the older release with a project, two tasks and a talk, the newer over it, and all of it is still there.
 
 OUT gets report.md, log.txt and a picture of each step. The report's first line says which chip really ran. Exit 0 green,
-1 red. A job that got no Mac never comes here: test.yml says "not run". Standard library only, Python 3.9."""
+1 red. A job that got no Mac never comes here: release-test.yml says "not run". Standard library only, Python 3.9."""
 
 import argparse
 import concurrent.futures
@@ -31,6 +31,12 @@ import tempfile
 import time
 import urllib.request
 
+# What a green run does not cover, said in every report.
+NOT_COVERED = (
+    "“New Project…” on the first start: in 0.1.0-preview.2 it says “Colia isn't running — start it, then try again”. The "
+    "test goes in by “Choose a Folder…” and says nothing about the other way until that is mended.",
+    "“Open Anyway” in System Settings, the browser's own download and macOS's permission questions: checked by hand.",
+)
 SOURCE = os.path.dirname(os.path.abspath(__file__))
 RELEASES = "https://github.com/coliahq/colia/releases"
 HOME = os.path.expanduser("~")
@@ -401,8 +407,10 @@ class Test:
     def in_review(self):
         self.until("the task waits for the person",
                    lambda: ("Write a greeting", "review") in self.tasks().values(), limit=120)
-        if "failed" in open(HOME + "/stand-in.log", encoding="utf-8").read():
-            raise Red("a hook of Colia's failed for the agent (stand-in.log)")
+        with open(HOME + "/stand-in.log", encoding="utf-8") as f:
+            failed = re.search(r"^[\d.]+ (hook \w+ failed: .*)$", f.read(), re.M)
+        if failed:
+            raise Red(f"for the agent, Colia's {failed.group(1)}")
 
     def phone(self):
         """The phone page pairs and shows the project"""
@@ -542,6 +550,7 @@ class Test:
             f.write(line + "\n\n| | Part | Step | | Seconds |\n|---|---|---|---|---|\n")
             for state, name, about, more, took in self.rows:
                 f.write(f"| {state} | {name} | {about} | {more.replace('|', '/').replace(chr(10), ' ')[:400]} | {took:.0f} |\n")
+            f.write("\nNot covered:\n" + "".join(f"- {words}\n" for words in NOT_COVERED))
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
                 f.write(f"line={line}\n")
