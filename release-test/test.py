@@ -367,10 +367,16 @@ class Test:
     def set_up(self):
         """With Claude Code on the Mac: Colia finds the project it was used in, and sets itself up"""
         self.person()
-        note = self.through_the_welcome()
+        deaf, note = None, ""
+        try:
+            note = self.through_the_welcome()
+        except RedGoesOn as e:
+            deaf = e
         if "shop" not in self.colia("projects"):
             raise Red("the project is not in `colia projects`")
         self.running(self.commit)
+        if deaf:
+            raise deaf
         return note
 
     def through_the_welcome(self):
@@ -388,7 +394,16 @@ class Test:
         def connected():
             with open(HOME + "/.claude/settings.json", encoding="utf-8") as f:
                 return "7717" in f.read()
-        self.until("Colia's lines in Claude Code's settings", connected, limit=60, every=0.5)
+        try:
+            self.until("Colia's lines in Claude Code's settings", connected, limit=45, every=0.5)
+        except Red:
+            # In 0.1.0-preview.2 the set-up is taken up only when the person comes back from another app.
+            self.run("osascript", "-e", 'tell application "Finder" to activate', limit=30, ok=False)
+            time.sleep(3)
+            self.run("open", APP, limit=60)
+            self.until("Colia's lines in Claude Code's settings, also after another app and back", connected, limit=45)
+            raise RedGoesOn("45 s after “Set up Colia” Claude Code was not connected, so Colia would not hear the first agent, "
+                            "and nothing said so. It was connected only after a switch to another app and back")
         return f"Claude Code is connected {time.time() - begun:.0f} s after the first task's screen"
 
     def opens_the_folder_window(self):
@@ -434,6 +449,10 @@ class Test:
                           time.time() - begun))
         if isinstance(why, NoFolderWindow) and "no folder window in 60 s" in plain:
             raise NotRun(f"{why}; nor for a plain program on this Mac, so it is to be tried by hand")
+        if isinstance(why, NoFolderWindow) and "opened after" in plain:
+            # It opens, late: this Mac may have been slow only the first time. Colia gets the same second chance.
+            self.choose_a_folder()
+            return f"only at the second try; the first: {why}"
         if why:
             raise why
 
@@ -589,7 +608,10 @@ class Test:
         self.quit_window()
         self.install(self.args.old, marked=False)
         self.person()
-        self.through_the_welcome()
+        try:
+            self.through_the_welcome()
+        except RedGoesOn:  # the older release's own matter
+            pass
         self.colia("add", "A task for later", cwd=SHOP)
         first = json.loads(self.colia("add", "Write a greeting", "--json", cwd=SHOP))["id"]
         self.colia("go", first, cwd=SHOP)
@@ -637,7 +659,9 @@ class Test:
                 self.colia("daemon", "restart", limit=120)
                 self.running(self.commit)
                 time.sleep(5)
-                raise RedGoesOn(f"the older helper goes on under the new window ({e}); restarted by hand for the next step")
+                raise RedGoesOn(
+                    "the window is new, but Colia's older background helper went on working behind it, and nothing offered to "
+                    f"restart it ({e}). The test restarted it by hand, so the next step says whether the work is kept")
         time.sleep(5)
         self.picture("newer-release")
         return how
