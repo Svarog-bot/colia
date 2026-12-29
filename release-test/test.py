@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""A published release of Colia, tested from its .dmg on a clean Mac: install, first start, first task, removal, upgrade.
+
+    python3 test.py --new v0.1.0-preview.2 --old v0.1.0-preview.1 OUT     on a Mac GitHub lends (mac.yml beside this)
+    python3 test.py --new … --here OUT                                    only what installs and starts nothing
+
+It installs, starts and removes Colia for real, so it refuses any Mac but GitHub's own; `--here` stops after the package.
+It works as a person does: the window is read and pressed through accessibility (probe.swift), the agent is a stand-in
+(`claude` beside this), the project is made up. Three parts stand on their own, so a fault in one does not hide another:
+
+- **package**: the files of both chips against the sums on the release's page, the image, the seal, the parts and their
+  chip; then the same check on two copies broken on purpose, which has to stop at the right step;
+- **first**: Gatekeeper, the first start without Claude Code, then with it: a folder, Set up, the first task until it
+  waits for the person, the phone page; at the end `colia uninstall`: what it promises to remove is gone, the work stays;
+- **upgrade**: the older release with a project, two tasks and a talk, the newer over it, and all of it is still there.
+
+OUT gets report.md, log.txt and a picture of each step. The report's first line says which chip really ran. Exit 0 green,
+1 red. A job that got no Mac never comes here: test.yml says "not run". Standard library only, Python 3.9."""
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+SOURCE = os.path.dirname(os.path.abspath(__file__))
+RELEASES = "https://github.com/coliahq/colia/releases"
+HOME = os.path.expanduser("~")
+APP = "/Applications/Colia.app"
+MACOS = APP + "/Contents/MacOS/"
+AGENT = HOME + "/Library/LaunchAgents/dev.colia.coliad.plist"
+SHOP = HOME + "/shop"
+CHIPS = {"arm64": "Apple silicon", "x86_64": "Intel"}
+PARTS = ("ColiaApp", "colia", "coliad")
+
+
+class Red(Exception):
+    """A step that did not come out, in words for the report."""
+
+
+class Test:
+    def __init__(self, args):
+        self.args = args
+        self.out = os.path.abspath(args.out)
+        os.makedirs(self.out, exist_ok=True)
+        self.work = tempfile.mkdtemp(prefix="colia-release-")
+        self.chip = subprocess.run(["uname", "-m"], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
+        self.started = time.time()
+        self.rows, self.red = [], []
+        self.shots = 0
+        self.probe_path = os.path.join(self.work, "probe")
+        self.images = {}
+        open(os.path.join(self.out, "log.txt"), "w").close()
+
+    # What the steps are made of.
+
+    def log(self, text):
+        line = f"[{time.time() - self.started:5.0f}] {text}"
+        print(line, flush=True)
+        with open(os.path.join(self.out, "log.txt"), "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def run(self, *words, limit=60, ok=True, quiet=False, cwd=None):
+        """The command's output; with `ok` a failure is red."""
+        try:
+            done = subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  universal_newlines=True, errors="replace", timeout=limit, cwd=cwd)
+            code, said = done.returncode, done.stdout
+        except subprocess.TimeoutExpired:
+            code, said = -1, f"no end in {limit} s"
+        shown = " ".join(words).replace(self.work, "…")
+        if not quiet:
+            self.log(f"$ {shown} → {code}\n{said.strip()[:3000]}")
+        if ok and code:
+            raise Red(f"`{shown[:120]}` failed: {said.strip()[-300:]}")
+        return said
+
+    def colia(self, *words, **more):
+        return self.run(MACOS + "colia", *words, **more)
+
+    def probe(self, *words, **more):
+        return self.run(self.probe_path, *words, **more)
+
+    def until(self, what, look, limit=60, every=1.0):
+        end = time.time() + limit
+        while True:
+            got = look()
+            if got:
+                return got
+            if time.time() > end:
+                raise Red(f"{what}: not in {limit} s")
+            time.sleep(every)
+
+    def picture(self, name):
+        if self.args.here:
+            return
+        self.shots += 1
+        path = os.path.join(self.out, f"{self.shots:02d}-{name}.png")
+        self.run("screencapture", "-x", path, limit=30, ok=False, quiet=True)
+        if not os.path.exists(path):
+            raise Red(f"no picture of “{name}”: screencapture wrote nothing")
+        self.log(f"picture: {os.path.basename(path)}")
+
+    def part(self, name, *steps):
+        """The steps one after another; the first red one ends this part, not the test."""
+        for step in steps:
+            about, begun = step.__doc__.strip(), time.time()
+            self.log(f"== {name}: {about}")
+            try:
+                more = step() or ""
+                self.rows.append(("green", name, about, more, time.time() - begun))
+            except Exception as e:  # a fault of the test itself is red too, and says so
+                why = str(e) if isinstance(e, Red) else f"the test itself failed: {type(e).__name__}: {e}"
+                self.log(f"RED: {why}")
+                self.rows.append(("RED", name, about, why, time.time() - begun))
+                self.red.append(f"{name}: {about}")
+                if not self.args.here:
+                    self.look_closer()
+                return
+
+    def look_closer(self):
+        try:
+            self.picture("red")
+        except Red as e:
+            self.log(str(e))
+        if self.pid():
+            self.probe("tree", self.pid(), ok=False)
+        for path in (HOME + "/stand-in.log", HOME + "/.colia/launchd.err.log"):
+            self.run("tail", "-40", path, ok=False)
+
+    # The package.
+
+    def download(self):
+        """The files of both chips are the ones the release's page names"""
+        wanted = []
+        tags = [self.args.new] + ([] if self.args.here else [self.args.old])
+        for tag in tags:
+            with urllib.request.urlopen(f"{RELEASES}/tag/{tag}", timeout=60) as page:
+                text = page.read().decode()
+            for kind in ("arm64", "universal"):
+                if tag == self.args.old and kind != self.kind():
+                    continue
+                name = f"Colia-{tag.lstrip('v')}-{kind}.dmg"
+                published = re.search(r"\b([0-9a-f]{64})\s+" + re.escape(name), text)
+                if not published:
+                    raise Red(f"the page of {tag} names no sum for {name}")
+                path = os.path.join(self.work, name)
+                wanted.append((tag, kind, path, f"{RELEASES}/download/{tag}/{name}", published.group(1)))
+        with concurrent.futures.ThreadPoolExecutor() as side_by_side:
+            for done in [side_by_side.submit(self.run, "curl", "-fsSL", "--retry", "3", "-o", path, url, limit=400)
+                         for _, _, path, url, _ in wanted]:
+                done.result()
+        for tag, kind, path, _, published in wanted:
+            self.sum_is(path, published)
+            self.images[tag, kind] = path
+        return f"{len(self.images)} files"
+
+    def kind(self):
+        return "arm64" if self.chip == "arm64" else "universal"
+
+    def sum_is(self, path, published):
+        with open(path, "rb") as f:
+            got = hashlib.sha256(f.read()).hexdigest()
+        if got != published:
+            raise Red(f"the sum of {os.path.basename(path)} is {got}, published is {published}")
+
+    def mounted(self, image, use):
+        place = tempfile.mkdtemp(prefix="image-", dir=self.work)
+        self.run("hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", place, image, limit=180,
+                 quiet=True)
+        try:
+            return use(place)
+        finally:
+            self.run("hdiutil", "detach", place, "-force", ok=False, quiet=True)
+
+    def whole(self, image, chips):
+        """Everything that can be said of a package without starting it."""
+        def look(place):
+            app = place + "/Colia.app"
+            if not os.path.isdir(app):
+                raise Red("Colia.app is not in the image")
+            if not os.path.islink(place + "/Applications") or os.readlink(place + "/Applications") != "/Applications":
+                raise Red("the image has no way to Applications")
+            for name in PARTS:
+                part = f"{app}/Contents/MacOS/{name}"
+                if not os.access(part, os.X_OK):
+                    raise Red(f"{name} is missing from the app")
+                got = set(self.run("lipo", "-archs", part, quiet=True).split())
+                if got != chips:
+                    raise Red(f"{name} is built for {sorted(got)}, not {sorted(chips)}")
+            self.run("codesign", "--verify", "--deep", "--strict", app, limit=180, quiet=True)
+            with open(app + "/Contents/Info.plist", "rb") as f:
+                return plistlib.load(f)
+        return self.mounted(image, look)
+
+    def packages(self):
+        """Both files open, are whole, match their seal and are built for their chips"""
+        arm = self.whole(self.images[self.args.new, "arm64"], {"arm64"})
+        both = self.whole(self.images[self.args.new, "universal"], {"arm64", "x86_64"})
+        if (arm["ColiaCommit"], arm["ColiaVersion"]) != (both["ColiaCommit"], both["ColiaVersion"]):
+            raise Red(f"the two files hold different builds: {arm['ColiaVersion']} and {both['ColiaVersion']}")
+        self.commit = both["ColiaCommit"]
+        return f"Colia {both['ColiaVersion']}"
+
+    def broken(self):
+        """A package broken on purpose is refused, each at its own step"""
+        good, bad = self.images[self.args.new, "arm64"], os.path.join(self.work, "bad.dmg")
+        with open(good, "rb") as f:
+            published = hashlib.sha256(f.read()).hexdigest()
+        shutil.copyfile(good, bad)
+        with open(bad, "r+b") as f:
+            f.seek(1000000)
+            f.write(b"broken")
+        self.refused(lambda: self.sum_is(bad, published), "the sum of")
+
+        folder = os.path.join(self.work, "bad")
+        os.mkdir(folder)
+        self.mounted(good, lambda place: self.run("ditto", place + "/Colia.app", folder + "/Colia.app", quiet=True))
+        os.symlink("/Applications", folder + "/Applications")
+        for harm, words in ((lambda: open(folder + "/Colia.app/Contents/Resources/added", "w").close(), "codesign"),
+                            (lambda: os.remove(folder + "/Colia.app/Contents/MacOS/coliad"), "coliad is missing")):
+            harm()
+            self.run("hdiutil", "create", "-quiet", "-ov", "-srcfolder", folder, "-volname", "Broken", bad, limit=180)
+            self.refused(lambda: self.whole(bad, {"arm64"}), words)
+        return "a changed byte, an added file, a missing part"
+
+    def refused(self, check, words):
+        try:
+            check()
+        except Red as e:
+            if words not in str(e):
+                raise Red(f"the broken package was refused for another reason: {e}") from e
+            self.log(f"refused as it should be: {e}")
+            return
+        raise Red(f"a broken package passed; it should have stopped at “{words}”")
+
+    # The window.
+
+    def pid(self):
+        """The window's process; the helper is the same program with `--daemon`."""
+        for line in self.run("ps", "-axo", "pid=,args=", quiet=True).splitlines():
+            number, _, args = line.strip().partition(" ")
+            if args.strip().startswith(MACOS + "ColiaApp") and "--daemon" not in args:
+                return number
+        return None
+
+    def install(self, tag, marked):
+        """As a person does it: the app from the image over whatever stands in Applications."""
+        if os.path.exists(APP):
+            shutil.rmtree(APP)
+        self.mounted(self.images[tag, self.kind()],
+                     lambda place: self.run("ditto", place + "/Colia.app", APP, limit=180, quiet=True))
+        self.run("xattr", "-dr", "com.apple.quarantine", APP, ok=False, quiet=True)
+        if marked:  # what a browser puts on a download, and curl does not
+            self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", APP, quiet=True)
+
+    def open_window(self):
+        self.run("open", APP, limit=120)
+        self.until("Colia's window", lambda: self.pid() and "layer 0" in self.probe("windows", self.pid(), quiet=True),
+                   limit=90)
+        time.sleep(3)
+
+    def quit_window(self):
+        if self.pid():
+            self.run("osascript", "-e", 'quit app "Colia"', limit=30, ok=False)
+            self.until("the window closes", lambda: not self.pid(), limit=30)
+
+    def words(self):
+        return self.probe("tree", self.pid(), ok=False, quiet=True) if self.pid() else ""
+
+    def sees(self, words, limit=40):
+        return self.until(f"“{words}” in the window", lambda: words in self.words(), limit=limit)
+
+    def presses(self, words, limit=20):
+        self.sees(words, limit)
+        self.probe("press", self.pid(), words)
+        time.sleep(1)
+
+    # The first start.
+
+    def gatekeeper(self):
+        """macOS stops the unsigned app, and says so in its own words"""
+        self.run("xcrun", "swiftc", "-swift-version", "5", "-suppress-warnings", "-o", self.probe_path,
+                 SOURCE + "/probe.swift", limit=300)
+        for path in (APP, HOME + "/.colia", AGENT):
+            if os.path.exists(path):
+                raise Red(f"this Mac is not clean: {path} is here")
+        self.install(self.args.new, marked=True)
+        first = subprocess.Popen(["open", APP], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def warning():
+            agent = self.run("pgrep", "-x", "CoreServicesUIAgent", ok=False, quiet=True).split()
+            if agent and self.probe("windows", agent[0], quiet=True).strip():
+                return agent[0]
+            return None
+        agent = self.until("Gatekeeper's warning", lambda: warning() or self.pid(), limit=150)
+        if agent == self.pid():
+            raise Red("Colia opened without a warning: is this release signed now? Then this step is to change")
+        time.sleep(1)
+        self.picture("gatekeeper")
+        if "Not Opened" not in self.probe("tree", agent):
+            raise Red("the warning says something else than “Not Opened”")
+        self.probe("click", agent, "Done")
+        self.until("the warning goes", lambda: not warning(), limit=20)
+        first.wait(timeout=30)
+        # "Open Anyway" in System Settings asks for a password; taking the mark away stands in for it.
+        self.run("xattr", "-dr", "com.apple.quarantine", APP)
+        return "“Open Anyway” itself is checked by hand"
+
+    def welcome_bare(self):
+        """The first start on a Mac without Claude Code says what is missing"""
+        self.open_window()
+        self.sees("What I found on this Mac")
+        self.sees("No Claude Code")
+        self.picture("welcome-without-claude")
+        self.quit_window()
+
+    def set_up(self):
+        """With an agent on the Mac: a folder is chosen and Colia sets itself up"""
+        self.person()
+        self.open_window()
+        self.presses("Choose a Folder…")
+        time.sleep(2)
+        self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
+        time.sleep(1.5)
+        self.probe("type", SHOP)
+        time.sleep(1.5)
+        self.picture("choosing-the-folder")
+        self.probe("key", "36")
+        time.sleep(1.5)
+        self.probe("key", "36")
+        self.sees("shop")
+        self.picture("welcome-with-a-project")
+        self.presses("Next")
+        self.sees("What I will set up")
+        self.picture("what-it-sets-up")
+        self.presses("Set up Colia")
+        self.sees("What should I do?", limit=90)
+        self.picture("set-up")
+        if "shop" not in self.colia("projects"):
+            raise Red("the project is not in `colia projects`")
+        self.running(self.commit)
+
+    def person(self):
+        """What a person has before Colia: git, a project, Claude Code with a setting of their own."""
+        for key, value in (("user.name", "Ola"), ("user.email", "ola@example.com"), ("init.defaultBranch", "main")):
+            self.run("git", "config", "--global", key, value)
+        if not os.path.exists(SHOP):
+            os.mkdir(SHOP)
+            with open(SHOP + "/README.md", "w") as f:
+                f.write("# Shop\n")
+            for words in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "The first page")):
+                self.run("git", *words, cwd=SHOP)
+        os.makedirs(HOME + "/.local/bin", exist_ok=True)
+        shutil.copy(SOURCE + "/claude", HOME + "/.local/bin/claude")
+        os.makedirs(HOME + "/.claude", exist_ok=True)
+        if not os.path.exists(HOME + "/.claude/settings.json"):
+            with open(HOME + "/.claude/settings.json", "w") as f:
+                json.dump({"model": "opus", "hooks": {"Stop": [{"hooks": [
+                    {"type": "command", "command": "true # the person's own"}]}]}}, f)
+
+    def running(self, commit):
+        self.until(f"the helper of build {commit}", lambda: re.search(
+            r"build: (\w+)", self.colia("daemon", "status", ok=False, quiet=True) or "") and commit.startswith(
+            re.search(r"build: (\w+)", self.colia("daemon", "status", quiet=True)).group(1)[:7]), limit=90)
+
+    def tasks(self):
+        found = {}
+        folder = SHOP + "/.colia/tasks"
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".md"):
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    text = f.read()
+                title, status = (re.search(rf"^{k}: (.*)$", text, re.M) for k in ("title", "status"))
+                found[name[:-3]] = (title.group(1).strip('"'), status.group(1))
+        return found
+
+    def first_task(self):
+        """The first task is typed, an agent does it, and it waits for the person"""
+        self.probe("type", "Write a greeting")
+        time.sleep(1)
+        self.picture("first-task-typed")
+        self.presses("Start")
+        self.until("the task is there", lambda: "Write a greeting" in [t for t, _ in self.tasks().values()], limit=40)
+        self.picture("first-task-started")
+        self.in_review()
+        time.sleep(3)
+        self.picture("first-task-waits")
+        self.sees("Write a greeting")
+        if not self.run("git", "log", "--all", "--oneline", "--grep", "Add a greeting", cwd=SHOP).strip():
+            raise Red("the agent's commit is in no branch of the project")
+
+    def in_review(self):
+        self.until("the task waits for the person",
+                   lambda: ("Write a greeting", "review") in self.tasks().values(), limit=120)
+        if "failed" in open(HOME + "/stand-in.log", encoding="utf-8").read():
+            raise Red("a hook of Colia's failed for the agent (stand-in.log)")
+
+    def phone(self):
+        """The phone page pairs and shows the project"""
+        self.colia("web", "on")
+        said = json.loads(self.colia("contract", "intent", '{"phonePair": {}}', quiet=True))
+        code = (said.get("accepted") or said)["secret"]
+        pair = '[...document.querySelectorAll("button")].find(b => b.textContent.trim() === "Pair").click(); "paired"'
+        self.shots += 1
+        path = os.path.join(self.out, f"{self.shots:02d}-phone-page.png")
+        page = self.probe("web", f"http://127.0.0.1:7719/#pair={code}", pair, path, quiet=True)
+        self.log("the page: " + page.replace(code, "…"))
+        if "shop" not in page:
+            raise Red("the paired page does not show the project")
+
+    def removal(self):
+        """`colia uninstall` takes away what it promises and leaves the person's work"""
+        before = self.tasks()
+        self.quit_window()
+        self.colia("uninstall")
+        said = self.colia("uninstall", "--yes", "--data", limit=120)
+        shutil.rmtree(APP)
+        time.sleep(3)
+        left = [p for p in (HOME + "/.colia", AGENT) if os.path.exists(p)]
+        with open(HOME + "/.claude/settings.json", encoding="utf-8") as f:
+            settings = f.read()
+        if "colia" in settings.lower():
+            left.append("Colia's lines in Claude Code's settings")
+        skills = HOME + "/.claude/skills"
+        left += [s for s in (os.listdir(skills) if os.path.isdir(skills) else []) if s.startswith("colia")]
+        left += re.findall(r".*/coliad?\b.*", self.run("ps", "-axo", "args=", quiet=True))
+        hooks = self.run("grep", "-rl", "colia", SHOP + "/.git/hooks", ok=False, quiet=True)
+        left += hooks.split()
+        if left:
+            raise Red(f"left behind: {left}")
+        if "the person's own" not in settings or json.loads(settings).get("model") != "opus":
+            raise Red(f"the person's own settings are changed: {settings[:300]}")
+        if self.tasks() != before or not before:
+            raise Red(f"the tasks changed: {before} → {self.tasks()}")
+        if "greeting" not in self.run("git", "branch", "--list", cwd=SHOP):
+            raise Red("the task's branch is gone")
+        self.picture("removed")
+        return "tasks, branches and the person's own settings stay" if "Done." in said else "said no “Done.”"
+
+    # The upgrade.
+
+    def older(self):
+        """The older release holds a project, two tasks and a talk with an agent"""
+        shutil.rmtree(SHOP, ignore_errors=True)
+        for path in (HOME + "/.claude", HOME + "/.colia", HOME + "/stand-in.log"):
+            shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.path.exists(path) and os.remove(path)
+        self.quit_window()
+        self.install(self.args.old, marked=False)
+        self.person()
+        self.colia("daemon", "install")
+        self.until("the older helper", lambda: "running" in self.colia("daemon", "status", ok=False, quiet=True))
+        self.colia("setup", "claude")
+        self.colia("projects", "add", "--yes", SHOP)
+        self.colia("add", "A task for later", cwd=SHOP)
+        first = json.loads(self.colia("add", "Write a greeting", "--json", cwd=SHOP))["id"]
+        self.colia("go", first, cwd=SHOP)
+        self.in_review()
+        self.colia("say", "Is the greeting friendly enough?", cwd=SHOP)
+        self.talk("Please keep it short")
+        self.open_window()
+        self.picture("older-release")
+        self.before = (self.tasks(), self.colia("channel", cwd=SHOP), self.name())
+
+    def name(self):
+        found = re.search(r"@\w+", self.colia("ls", cwd=SHOP, ok=False))
+        return found.group(0) if found else None
+
+    def talk(self, words):
+        name = self.until("the agent is in `colia ls`", self.name, limit=30)
+        self.colia("tell", name, words, cwd=SHOP)
+        self.until(f"the agent answers “{words}”",
+                   lambda: "Noted: " + words in open(HOME + "/stand-in.log", encoding="utf-8").read(), limit=90)
+
+    def newer(self):
+        """The newer release goes over it and takes over by itself, or by its own button"""
+        self.quit_window()
+        self.install(self.args.new, marked=False)
+        self.open_window()
+        self.picture("newer-release-opened")
+        how = "by itself"
+        try:
+            self.running(self.commit)
+        except Red:
+            self.presses("Restart")
+            how = "after its button Restart"
+            self.running(self.commit)
+        time.sleep(5)
+        self.picture("newer-release")
+        return how
+
+    def kept(self):
+        """The project, both tasks and the talk are still there, and the agent goes on"""
+        tasks, channel, name = self.before
+        if self.tasks() != tasks:
+            raise Red(f"the tasks changed: {tasks} → {self.tasks()}")
+        if "shop" not in self.colia("projects"):
+            raise Red("the project is gone")
+        now = self.colia("channel", cwd=SHOP)
+        for line in ("Is the greeting friendly enough?", "I wrote greeting.txt"):
+            if line not in channel or line not in now:
+                raise Red(f"“{line}” is gone from the channel")
+        if self.name() != name:
+            raise Red(f"the agent was {name}, now it is {self.name()}")
+        self.sees("Write a greeting")
+        self.talk("Thank you")
+        self.picture("after-the-upgrade")
+        return "the agent answered after it"
+
+    # The whole.
+
+    def all(self):
+        self.part("package", self.download, self.packages, self.broken)
+        if not self.args.here and len(self.images) == 3 and hasattr(self, "commit"):
+            self.part("first", self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone,
+                      self.removal)
+            if self.red:  # the upgrade starts from a Mac without Colia, however far the first part came
+                for words in (["osascript", "-e", 'quit app "Colia"'], [MACOS + "colia", "uninstall", "--yes", "--data"]):
+                    self.run(*words, ok=False) if os.path.exists(APP) else None
+            if os.path.exists(self.probe_path):
+                self.part("upgrade", self.older, self.newer, self.kept)
+        self.report()
+        shutil.rmtree(self.work, ignore_errors=True)
+        return 1 if self.red else 0
+
+    def report(self):
+        system = subprocess.run(["sw_vers", "-productVersion"], stdout=subprocess.PIPE, universal_newlines=True).stdout
+        other = "Intel" if self.chip == "arm64" else "Apple silicon"
+        what = "RED at " + "; ".join(self.red) if self.red else "green"
+        ran = "Nothing was started" if self.args.here else f"Really run on {CHIPS[self.chip]}, macOS {system.strip()}"
+        line = (f"{ran}: {what}. {'Both files' if self.args.here else 'The ' + other + ' file'} checked without running."
+                f" {self.args.new}, {time.time() - self.started:.0f} s.")
+        with open(os.path.join(self.out, "report.md"), "w", encoding="utf-8") as f:
+            f.write(line + "\n\n| | Part | Step | | Seconds |\n|---|---|---|---|---|\n")
+            for state, name, about, more, took in self.rows:
+                f.write(f"| {state} | {name} | {about} | {more.replace('|', '/').replace(chr(10), ' ')[:400]} | {took:.0f} |\n")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                f.write(f"line={line}\n")
+        print(line)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--new", required=True, help="the release's tag")
+    p.add_argument("--old", help="the tag it is an upgrade from")
+    p.add_argument("--here", action="store_true", help="only the package: nothing is installed or started")
+    p.add_argument("out")
+    args = p.parse_args()
+    if not args.here and (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT")) != ("true", "github-hosted"):
+        sys.exit("test.py: this installs and removes Colia for real, so it runs only on a Mac GitHub lends; --here for the package")
+    if not args.here and not args.old:
+        sys.exit("test.py: --old names the release to upgrade from")
+    sys.exit(Test(args).all())
+
+
+main()

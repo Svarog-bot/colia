@@ -1,0 +1,43 @@
+# One try of release-test.yml: the test on one Mac. `ran` stays empty when GitHub lent none.
+name: Release test on a Mac
+
+on:
+  workflow_call:
+    inputs:
+      mac: { type: string, required: true }
+      new: { type: string, required: true }
+      old: { type: string, required: true }
+    outputs:
+      ran: { value: "${{ jobs.test.outputs.ran }}" }
+      line: { value: "${{ jobs.test.outputs.line }}" }
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ inputs.mac }}
+    runs-on: ${{ inputs.mac }}
+    timeout-minutes: 40
+    outputs:
+      ran: ${{ steps.came.outputs.ran }}
+      line: ${{ steps.test.outputs.line }}
+    steps:
+      - id: came
+        run: echo "ran=yes" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: test
+        env:
+          NEW: ${{ inputs.new }}
+          OLD: ${{ inputs.old }}
+        run: /usr/bin/python3 release-test/test.py --new "$NEW" --old "$OLD" "$RUNNER_TEMP/result"
+      - if: always()
+        run: cat "$RUNNER_TEMP/result/report.md" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: release-test-${{ inputs.mac }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 14

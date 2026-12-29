@@ -1,11 +1,12 @@
-// What a borrowed Mac lets a script see and press; scripts/release-trial/trial.sh compiles and runs it there.
+// The eyes and hands of the release test on a borrowed Mac: test.py beside this compiles and runs it there.
 //
 //   probe screen                    the screens, and which permissions this process has (asks for none)
 //   probe windows [pid]             the windows on screen, of one process or of all
 //   probe tree <pid>                what accessibility reads of the app: role, words, place; exit 3 = refused
 //   probe press <pid> <words>       presses the button with these words through accessibility
 //   probe click <pid> <words>       moves the mouse to that button and clicks
-//   probe key <code>                presses one key (53 is Escape)
+//   probe key <code> [cmd,shift]    presses one key (53 is Escape, 36 Return)
+//   probe type <words>              types the words into whatever has the keyboard
 //   probe web <url> <js> <png>      opens a page in WebKit, runs the script after 4 s, pictures the page after 6 more
 import AppKit
 import ApplicationServices
@@ -66,7 +67,9 @@ func button(_ pid: pid_t, _ words: String) -> Node {
         (attribute(node.element, kAXChildrenAttribute) as? [AXUIElement] ?? [])
             .compactMap { attribute($0, kAXValueAttribute) as? String }.joined(separator: " ")
     }
-    guard let hit = all.first(where: { $0.words.contains(words) || inside($0).contains(words) }) else {
+    // The very words first: “Next” is a button, and also a part of others' words.
+    let exact = all.first { $0.words == words || inside($0) == words }
+    guard let hit = exact ?? all.first(where: { $0.words.contains(words) || inside($0).contains(words) }) else {
         fail("no button says “\(words)”; the buttons: \(all.map { $0.words + inside($0) })", 4)
     }
     return hit
@@ -140,10 +143,23 @@ case ("click", 3):
         usleep(150_000)
     }
     print("clicked at \(Int(point.x)),\(Int(point.y))")
-case ("key", 2):
+case ("type", 2):
+    for letter in args[1] {
+        let units = Array(String(letter).utf16)
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
+            e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            e?.post(tap: .cghidEventTap)
+            usleep(15_000)
+        }
+    }
+case ("key", 2...3):
     guard let code = CGKeyCode(args[1]) else { fail("not a key code: \(args[1])", 64) }
     for down in [true, false] {
-        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)?.post(tap: .cghidEventTap)
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        let held = args.count == 3 ? args[2] : ""
+        e?.flags = [held.contains("cmd") ? .maskCommand : [], held.contains("shift") ? .maskShift : []]
+        e?.post(tap: .cghidEventTap)
         usleep(80_000)
     }
 case ("web", 4):
