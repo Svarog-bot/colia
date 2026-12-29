@@ -139,6 +139,7 @@ case ("click", 3):
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
         else { fail("no mouse event could be made") }
+        if type != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
         e.post(tap: .cghidEventTap)
         usleep(150_000)
     }

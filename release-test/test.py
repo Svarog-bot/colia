@@ -344,11 +344,9 @@ class Test:
     def through_the_welcome(self):
         self.open_window()
         self.sees("Choose a Folder…")
-        # The mouse, not a press: the folder window holds the app up, so a press would wait for its answer in vain.
-        self.probe("click", self.pid(), "Choose a Folder…")
+        self.opens_the_folder_window()
         folder_window = "AXWindow “Open”"
         self.sees(folder_window, limit=60)
-        time.sleep(3)
         self.picture("the-folder-window")
         before = self.probe("windows")
         self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
@@ -374,6 +372,32 @@ class Test:
         self.presses("Set up Colia")
         self.sees("What should I do?", limit=90)
         self.picture("set-up")
+
+    def opens_the_folder_window(self):
+        """The mouse, not a press: the folder window holds the app up, so a press would wait for its answer in vain. The
+        screen's list of windows says when it is there, without asking the app, which is busy opening it."""
+        def windows():
+            # A tip or a menu is a window too; the folder window is a large one.
+            return {line for line in self.probe("windows", self.pid(), quiet=True).splitlines()
+                    if int(line.split("\t")[2].split("x")[1]) > 250}
+
+        before = windows()
+        self.probe("click", self.pid(), "Choose a Folder…")
+        end, looked = time.time() + 60, False
+        while time.time() < end:
+            if windows() - before:
+                time.sleep(5)  # what is inside it is drawn by a program of macOS, which comes after the window
+                return
+            if not looked and time.time() > end - 50:
+                looked = True
+                self.picture("ten-seconds-after-the-click")
+                self.run("sample", self.pid(), "2", "-file", self.out + "/after-the-click.txt", limit=60, ok=False)
+            time.sleep(1)
+        said = self.run("log", "show", "--last", "2m", "--style", "compact", "--predicate",
+                 'process == "Colia" AND messageType >= 16 OR process CONTAINS "openAndSavePanel"', limit=90, ok=False)
+        with open(self.out + "/what-macos-logged.txt", "w", encoding="utf-8") as f:
+            f.write(said[-300000:])
+        raise Red("“Choose a Folder…” was clicked and no folder window came in 60 s")
 
     def person(self):
         """What a person has before Colia: git, a project, Claude Code with a setting of their own."""
