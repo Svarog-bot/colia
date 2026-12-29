@@ -91,8 +91,11 @@ class Agent:
         shown = " ".join(words)
         about = {"tool_name": "Bash", "tool_input": {"command": shown}, "tool_use_id": "toolu_" + uuid.uuid4().hex[:20]}
         self.hook("PreToolUse", **about)
-        done = subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              universal_newlines=True)
+        try:
+            done = subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  universal_newlines=True)
+        except FileNotFoundError:  # what a shell says and goes on
+            done = subprocess.CompletedProcess(words, 127, f"command not found: {words[0]}")
         self.hook("PostToolUse", tool_response={"stdout": done.stdout, "stderr": "", "interrupted": False}, **about)
         self.say(f"⏺ {shown}\n  {done.stdout.strip()} (exit {done.returncode})")
         return done.returncode

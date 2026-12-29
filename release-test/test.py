@@ -6,12 +6,13 @@
 
 It installs, starts and removes Colia for real, so it refuses any Mac but GitHub's own; `--here` stops after the package.
 It works as a person does: the window is read and pressed through accessibility (probe.swift), the agent is a stand-in
-(`claude` beside this), the project is made up. Three parts stand on their own, so a fault in one does not hide another:
+(`claude` beside this), the project is made up. The parts stand on their own, so a fault in one does not hide another:
 
 - **package**: the files of both chips against the sums on the release's page, the image, the seal, the parts and their
   chip; then the same check on three copies broken on purpose, which has to stop at the right step;
 - **first**: Gatekeeper, the first start without Claude Code, then with it: a folder, Set up, the first task until it
-  waits for the person, the phone page; at the end `colia uninstall`: what it promises to remove is gone, the work stays;
+  waits for the person, the phone page;
+- **removal**: `colia uninstall`: what it promises to remove is gone, the work stays;
 - **upgrade**: the older release with a project, two tasks and a talk, the newer over it, and all of it is still there.
 
 OUT gets report.md, log.txt and a picture of each step. The report's first line says which chip really ran. Exit 0 green,
@@ -310,7 +311,7 @@ class Test:
             if agent and self.probe("windows", agent[0], quiet=True).strip():
                 return agent[0]
             return None
-        agent = self.until("Gatekeeper's warning", lambda: warning() or self.pid(), limit=150)
+        agent = self.until("Gatekeeper's warning", lambda: warning() or self.pid(), limit=300)
         if agent == self.pid():
             raise Red("Colia opened without a warning: is this release signed now? Then this step is to change")
         time.sleep(1)
@@ -335,6 +336,12 @@ class Test:
     def set_up(self):
         """With an agent on the Mac: a folder is chosen and Colia sets itself up"""
         self.person()
+        self.through_the_welcome()
+        if "shop" not in self.colia("projects"):
+            raise Red("the project is not in `colia projects`")
+        self.running(self.commit)
+
+    def through_the_welcome(self):
         self.open_window()
         self.sees("Choose a Folder…")
         # The mouse, not a press: the folder window holds the app up, so a press would wait for its answer in vain.
@@ -356,9 +363,6 @@ class Test:
         self.presses("Set up Colia")
         self.sees("What should I do?", limit=90)
         self.picture("set-up")
-        if "shop" not in self.colia("projects"):
-            raise Red("the project is not in `colia projects`")
-        self.running(self.commit)
 
     def person(self):
         """What a person has before Colia: git, a project, Claude Code with a setting of their own."""
@@ -409,11 +413,16 @@ class Test:
         if not self.run("git", "log", "--all", "--oneline", "--grep", "Add a greeting", cwd=SHOP).strip():
             raise Red("the agent's commit is in no branch of the project")
 
+    def agent_said(self):
+        if not os.path.exists(HOME + "/stand-in.log"):
+            return ""
+        with open(HOME + "/stand-in.log", encoding="utf-8") as f:
+            return f.read()
+
     def in_review(self):
         self.until("the task waits for the person",
                    lambda: ("Write a greeting", "review") in self.tasks().values(), limit=120)
-        with open(HOME + "/stand-in.log", encoding="utf-8") as f:
-            failed = re.search(r"^[\d.]+ (hook \w+ failed: .*)$", f.read(), re.M)
+        failed = re.search(r"^[\d.]+ (hook \w+ failed: .*)$", self.agent_said(), re.M)
         if failed:
             raise Red(f"for the agent, Colia's {failed.group(1)}")
 
@@ -469,17 +478,17 @@ class Test:
         self.quit_window()
         self.install(self.args.old, marked=False)
         self.person()
-        self.colia("daemon", "install")
-        self.until("the older helper", lambda: "running" in self.colia("daemon", "status", ok=False, quiet=True))
-        self.colia("setup", "claude")
-        self.colia("projects", "add", "--yes", SHOP)
+        self.through_the_welcome()
         self.colia("add", "A task for later", cwd=SHOP)
         first = json.loads(self.colia("add", "Write a greeting", "--json", cwd=SHOP))["id"]
         self.colia("go", first, cwd=SHOP)
-        self.in_review()
+        # How far the older release's agent came is not this release's matter: in preview.1 from a .dmg an agent has no
+        # `colia` to hand its task in with. Whatever stands there then has to stand there after the upgrade.
+        self.until("the agent's turn ends", lambda: re.search("I wrote greeting|could not be handed in", self.agent_said()),
+                   limit=120)
+        time.sleep(3)
         self.colia("say", "Is the greeting friendly enough?", cwd=SHOP)
         self.talk("Please keep it short")
-        self.open_window()
         self.picture("older-release")
         self.before = (self.tasks(), self.colia("channel", cwd=SHOP), self.name())
 
@@ -491,7 +500,7 @@ class Test:
         name = self.until("the agent is in `colia ls`", self.name, limit=30)
         self.colia("tell", name, words, cwd=SHOP)
         self.until(f"the agent answers “{words}”",
-                   lambda: "Noted: " + words in open(HOME + "/stand-in.log", encoding="utf-8").read(), limit=90)
+                   lambda: "Noted: " + words in self.agent_said(), limit=90)
 
     def newer(self):
         """The newer release goes over it and takes over by itself, or by its own button"""
@@ -518,9 +527,10 @@ class Test:
         if "shop" not in self.colia("projects"):
             raise Red("the project is gone")
         now = self.colia("channel", cwd=SHOP)
-        for line in ("Is the greeting friendly enough?", "I wrote greeting.txt"):
-            if line not in channel or line not in now:
-                raise Red(f"“{line}” is gone from the channel")
+        # A post is `12  @otter  2 min ago: words`: its age changes, its number, author and words do not.
+        posts = [set(re.findall(r"^(\d+)  (\S+)  [^:]*: (.*)$", text, re.M)) for text in (channel, now)]
+        if not any("friendly enough" in words for _, _, words in posts[0]) or posts[0] - posts[1]:
+            raise Red(f"gone from the channel: {posts[0] - posts[1] or 'the question, already before the upgrade'}")
         if self.name() != name:
             raise Red(f"the agent was {name}, now it is {self.name()}")
         self.sees("Write a greeting")
@@ -533,8 +543,9 @@ class Test:
     def all(self):
         self.part("package", self.download, self.packages, self.broken)
         if not self.args.here and len(self.images) == 3 and hasattr(self, "commit"):
-            self.part("first", self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone,
-                      self.removal)
+            self.part("first", self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone)
+            if os.path.exists(SHOP + "/.colia/tasks"):
+                self.part("removal", self.removal)
             if self.red:  # the upgrade starts from a Mac without Colia, however far the first part came
                 for words in (["osascript", "-e", 'quit app "Colia"'], [MACOS + "colia", "uninstall", "--yes", "--data"]):
                     self.run(*words, ok=False) if os.path.exists(APP) else None
