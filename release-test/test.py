@@ -48,6 +48,7 @@ MACOS = APP + "/Contents/MacOS/"
 AGENT = HOME + "/Library/LaunchAgents/dev.colia.coliad.plist"
 SHOP = HOME + "/shop"
 CHIPS = {"arm64": "Apple silicon", "x86_64": "Intel"}
+CHIPS_OF = {"arm64": {"arm64"}, "universal": {"arm64", "x86_64"}}
 PARTS = ("ColiaApp", "colia", "coliad")
 
 
@@ -179,32 +180,42 @@ class Test:
     # The package.
 
     def download(self):
-        """The files of both chips are the ones the release's page names"""
+        """The files are the ones whose sums the release publishes"""
         wanted = []
-        tags = [self.args.new] + ([] if self.args.here else [self.args.old])
-        for tag in tags:
-            with urllib.request.urlopen(f"{RELEASES}/tag/{tag}", timeout=60) as page:
-                text = page.read().decode()
-            for kind in ("arm64", "universal"):
-                if tag == self.args.old and kind != self.kind():
-                    continue
-                name = f"Colia-{tag.lstrip('v')}-{kind}.dmg"
-                published = re.search(r"\b([0-9a-f]{64})\s+" + re.escape(name), text)
-                if not published:
-                    raise Red(f"the page of {tag} names no sum for {name}")
-                path = os.path.join(self.work, name)
-                wanted.append((tag, kind, path, f"{RELEASES}/download/{tag}/{name}", published.group(1)))
+        for tag in [self.args.new] + ([] if self.args.here or not self.args.old else [self.args.old]):
+            files = self.files_of(tag)
+            for kind, (name, published) in files.items():
+                if tag == self.args.new or kind == self.kind(files):
+                    wanted.append((tag, kind, os.path.join(self.work, name), f"{RELEASES}/download/{tag}/{name}", published))
         with concurrent.futures.ThreadPoolExecutor() as side_by_side:
             for done in [side_by_side.submit(self.run, "curl", "-fsSL", "--retry", "3", "-o", path, url, limit=400)
                          for _, _, path, url, _ in wanted]:
                 done.result()
         for tag, kind, path, _, published in wanted:
             self.sum_is(path, published)
-            self.images[tag, kind] = path
-        return f"{len(self.images)} files"
+            self.images.setdefault(tag, {})[kind] = path
+        return ", ".join(os.path.basename(path) for _, _, path, _, _ in wanted)
 
-    def kind(self):
-        return "arm64" if self.chip == "arm64" else "universal"
+    def files_of(self, tag):
+        """A release's disk images and their published sums. A preview has one for Apple silicon and one for both chips, with
+        the sums on its page; `make release` makes a single one for both chips, with its sum in a file beside it."""
+        with urllib.request.urlopen(f"{RELEASES}/tag/{tag}", timeout=60) as page:
+            text = page.read().decode()
+        found, start = {}, "Colia-" + (tag[1:] if tag.startswith("v") else tag)
+        for kind, name in (("arm64", start + "-arm64.dmg"), ("universal", start + "-universal.dmg"), ("universal", start + ".dmg")):
+            said = re.search(r"\b([0-9a-f]{64})\s+" + re.escape(name), text)
+            if not said:
+                beside = self.run("curl", "-fsSL", "--retry", "2", f"{RELEASES}/download/{tag}/{name}.sha256", ok=False, quiet=True)
+                said = re.match(r"([0-9a-f]{64})\b", beside)
+            if said:
+                found.setdefault(kind, (name, said.group(1)))
+        if "universal" not in found:
+            raise Red(f"{tag} publishes no sum for a disk image that runs on both chips")
+        return found
+
+    def kind(self, files):
+        """The file a person with this Mac takes."""
+        return "arm64" if self.chip == "arm64" and "arm64" in files else "universal"
 
     def sum_is(self, path, published):
         with open(path, "rb") as f:
@@ -242,17 +253,18 @@ class Test:
         return self.mounted(image, look)
 
     def packages(self):
-        """Both files open, are whole, match their seal and are built for their chips"""
-        arm = self.whole(self.images[self.args.new, "arm64"], {"arm64"})
-        both = self.whole(self.images[self.args.new, "universal"], {"arm64", "x86_64"})
-        if (arm["ColiaCommit"], arm["ColiaVersion"]) != (both["ColiaCommit"], both["ColiaVersion"]):
-            raise Red(f"the two files hold different builds: {arm['ColiaVersion']} and {both['ColiaVersion']}")
-        self.commit = both["ColiaCommit"]
-        return f"Colia {both['ColiaVersion']}"
+        """Every file opens, is whole, matches its seal and is built for its chips"""
+        said = {(info["ColiaCommit"], info["ColiaVersion"]) for info in (
+            self.whole(path, CHIPS_OF[kind]) for kind, path in self.images[self.args.new].items())}
+        if len(said) > 1:
+            raise Red(f"the files hold different builds: {sorted(said)}")
+        (self.commit, version), = said
+        return f"Colia {version}"
 
     def broken(self):
         """A package broken on purpose is refused, each at its own step"""
-        good, bad = self.images[self.args.new, "arm64"], os.path.join(self.work, "bad.dmg")
+        kind = "arm64" if "arm64" in self.images[self.args.new] else "universal"
+        good, bad = self.images[self.args.new][kind], os.path.join(self.work, "bad.dmg")
         with open(good, "rb") as f:
             published = hashlib.sha256(f.read()).hexdigest()
         shutil.copyfile(good, bad)
@@ -269,7 +281,7 @@ class Test:
                             (lambda: os.remove(folder + "/Colia.app/Contents/MacOS/coliad"), "coliad is missing")):
             harm()
             self.run("hdiutil", "create", "-quiet", "-ov", "-srcfolder", folder, "-volname", "Broken", bad, limit=180)
-            self.refused(lambda: self.whole(bad, {"arm64"}), words)
+            self.refused(lambda: self.whole(bad, CHIPS_OF[kind]), words)
         return "a changed byte, an added file, a missing part"
 
     def refused(self, check, words):
@@ -296,7 +308,7 @@ class Test:
         """As a person does it: the app from the image over whatever stands in Applications."""
         if os.path.exists(APP):
             shutil.rmtree(APP)
-        self.mounted(self.images[tag, self.kind()],
+        self.mounted(self.images[tag][self.kind(self.images[tag])],
                      lambda place: self.run("ditto", place + "/Colia.app", APP, limit=180, quiet=True))
         self.run("xattr", "-dr", "com.apple.quarantine", APP, ok=False, quiet=True)
         if marked:  # what a browser puts on a download, and curl does not
@@ -614,6 +626,8 @@ class Test:
 
     def older(self):
         """The older release holds a project, two tasks and a talk with an agent"""
+        if not self.args.old:
+            raise NotRun("there is no release before this one to upgrade from")
         shutil.rmtree(SHOP, ignore_errors=True)
         for path in (HOME + "/.claude", HOME + "/.colia", HOME + "/stand-in.log"):
             shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.path.exists(path) and os.remove(path)
@@ -702,7 +716,7 @@ class Test:
 
     def all(self):
         self.part("package", self.download, self.packages, self.broken)
-        if not self.args.here and len(self.images) == 3 and hasattr(self, "commit"):
+        if not self.args.here and hasattr(self, "commit"):
             self.part("first", self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone)
             if self.tasks():
                 self.part("removal", self.removal)
@@ -719,10 +733,11 @@ class Test:
     def report(self):
         system = subprocess.run(["sw_vers", "-productVersion"], stdout=subprocess.PIPE, universal_newlines=True).stdout
         other = "Intel" if self.chip == "arm64" else "Apple silicon"
+        parts = "file" if len(self.images.get(self.args.new, {})) > 1 else "part"
         what = "RED at " + "; ".join(self.red) if self.red else "green"
         what += "; not run: " + "; ".join(self.not_run) if self.not_run else ""
         ran = "Nothing was started" if self.args.here else f"Really run on {CHIPS[self.chip]}, macOS {system.strip()}"
-        line = (f"{ran}: {what}. {'Both files' if self.args.here else 'The ' + other + ' file'} checked without running."
+        line = (f"{ran}: {what}. {'The package' if self.args.here else f'The {other} {parts}'} checked without running."
                 f" {self.args.new}, {time.time() - self.started:.0f} s.")
         with open(os.path.join(self.out, "report.md"), "w", encoding="utf-8") as f:
             f.write(line + "\n\n| | Part | Step | | Seconds |\n|---|---|---|---|---|\n")
@@ -738,14 +753,12 @@ class Test:
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--new", required=True, help="the release's tag")
-    p.add_argument("--old", help="the tag it is an upgrade from")
+    p.add_argument("--old", help="the tag it is an upgrade from; without one the upgrade is not run")
     p.add_argument("--here", action="store_true", help="only the package: nothing is installed or started")
     p.add_argument("out")
     args = p.parse_args()
     if not args.here and (os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT")) != ("true", "github-hosted"):
         sys.exit("test.py: this installs and removes Colia for real, so it runs only on a Mac GitHub lends; --here for the package")
-    if not args.here and not args.old:
-        sys.exit("test.py: --old names the release to upgrade from")
     sys.exit(Test(args).all())
 
 

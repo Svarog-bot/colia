@@ -6,7 +6,7 @@ on:
     inputs:
       mac: { type: string, required: true }
       new: { type: string, required: true }
-      old: { type: string, required: true }
+      old: { type: string, required: false }
     outputs:
       ran: { value: "${{ jobs.test.outputs.ran }}" }
       line: { value: "${{ jobs.test.outputs.line }}" }

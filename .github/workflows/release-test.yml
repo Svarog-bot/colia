@@ -1,172 +1,199 @@
-# A published release of Colia tested from its .dmg on Macs GitHub lends (release-test/test.py). By hand only, no
-# secrets, a token that only reads. Its place is .github/workflows/release-test.yml, with release-test-mac.yml beside it.
+# A published release of Colia tested from its .dmg on Macs GitHub lends (release-test/test.py). It starts by itself when a
+# release or a pre-release of this repository is published, and by hand for any tag. No secrets, a token that only reads.
+# Its place is .github/workflows/release-test.yml, with release-test-mac.yml beside it. GitHub starts nothing for a release
+# that a workflow published with its own token: publish as a person (`gh release create`, the website).
 #
 # GitHub drops a job that gets no Mac within 15 minutes, and often has none. Such a job is no answer: the next of its row
 # asks again, up to 12 times (three hours), and the jobs after one that got a Mac are skipped. "Result" is
 # the release's answer: Intel's, red when the test was red or never ran. It does not wait for Apple silicon, which has an
 # answer of its own beside it, red only when its test was. Each says in its first line which chip really ran.
 name: Release test
+run-name: Release test of ${{ github.event.release.tag_name || inputs.new }}
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       new:
         description: "The release's tag"
         required: true
-        default: v0.1.0-preview.2
       old:
-        description: "The tag it is an upgrade from"
-        required: true
-        default: v0.1.0-preview.1
+        description: "The tag it is an upgrade from (empty: the release before it)"
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  # The release before it: the last one published earlier that was announced, so no candidate (`-rc.`). None: old is empty.
+  which:
+    name: Which releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      new: ${{ steps.tags.outputs.new }}
+      old: ${{ steps.tags.outputs.old }}
+    steps:
+      - id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ github.event.release.tag_name || inputs.new }}
+          OLD: ${{ inputs.old }}
+        run: |
+          set -euo pipefail
+          gh api --paginate repos/coliahq/colia/releases \
+            --jq '.[] | select(.draft | not) | [.published_at, .tag_name] | @tsv' | sort >all
+          cut -f2 all | grep -qxF -- "$NEW" || { echo "::error::coliahq/colia has no release $NEW"; exit 1; }
+          [ -n "$OLD" ] || OLD=$(cut -f2 all | awk -v new="$NEW" '$0 == new { exit } !/-rc\./ { last = $0 } END { print last }')
+          printf 'new=%s\nold=%s\n' "$NEW" "$OLD" | tee -a "$GITHUB_OUTPUT"
+
   intel-1:
+    needs: [which]
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-2:
-    needs: [intel-1]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-3:
-    needs: [intel-1, intel-2]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-4:
-    needs: [intel-1, intel-2, intel-3]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-5:
-    needs: [intel-1, intel-2, intel-3, intel-4]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-6:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-7:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-8:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-9:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-10:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8, intel-9]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8, intel-9]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-11:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8, intel-9, intel-10]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8, intel-9, intel-10]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   intel-12:
-    needs: [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8, intel-9, intel-10, intel-11]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6, intel-7, intel-8, intel-9, intel-10, intel-11]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26-intel, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26-intel, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-1:
+    needs: [which]
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-2:
-    needs: [apple-silicon-1]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-3:
-    needs: [apple-silicon-1, apple-silicon-2]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-4:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-5:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-6:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-7:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-8:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-9:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-10:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8, apple-silicon-9]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8, apple-silicon-9]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-11:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   apple-silicon-12:
-    needs: [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10, apple-silicon-11]
-    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') == '' }}
+    needs: [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6, apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10, apple-silicon-11]
+    if: ${{ !cancelled() && needs.which.result == 'success' && join(needs.*.outputs.ran, '') == '' }}
     uses: ./.github/workflows/release-test-mac.yml
-    with: { mac: macos-26, new: "${{ inputs.new }}", old: "${{ inputs.old }}" }
+    with: { mac: macos-26, new: "${{ needs.which.outputs.new }}", old: "${{ needs.which.outputs.old }}" }
 
   result:
     name: Result
     needs:
-      [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6,
+      [which, intel-1, intel-2, intel-3, intel-4, intel-5, intel-6,
        intel-7, intel-8, intel-9, intel-10, intel-11, intel-12]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -177,7 +204,10 @@ jobs:
         run: |
           python3 - <<'END' | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
           import json, os, sys
-          ran = [j for j in json.loads(os.environ["NEEDS"]).values() if j["outputs"].get("ran")]
+          needs = json.loads(os.environ["NEEDS"])
+          if needs.pop("which")["result"] != "success":
+              sys.exit("NOT RUN: the release was not found, see “Which releases”.")
+          ran = [j for j in needs.values() if j["outputs"].get("ran")]
           if not ran:
               print("Intel: NOT RUN, GitHub lent no Mac. This says nothing about the release.")
               sys.exit(1)
@@ -188,7 +218,7 @@ jobs:
   apple-silicon:
     name: Apple silicon
     needs:
-      [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6,
+      [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6,
        apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10, apple-silicon-11, apple-silicon-12]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -199,7 +229,10 @@ jobs:
         run: |
           python3 - <<'END' | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
           import json, os, sys
-          ran = [j for j in json.loads(os.environ["NEEDS"]).values() if j["outputs"].get("ran")]
+          needs = json.loads(os.environ["NEEDS"])
+          if needs.pop("which")["result"] != "success":
+              sys.exit("NOT RUN: the release was not found, see “Which releases”.")
+          ran = [j for j in needs.values() if j["outputs"].get("ran")]
           if not ran:
               print("Apple silicon: NOT RUN, GitHub lent no Mac. This says nothing about the release.")
               sys.exit(0)
