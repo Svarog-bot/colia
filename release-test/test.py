@@ -10,10 +10,11 @@ It works as a person does: the window is read and pressed through accessibility 
 
 - **package**: the files of both chips against the sums on the release's page, the image, the seal, the parts and their
   chip; then the same check on three copies broken on purpose, which has to stop at the right step;
-- **first**: Gatekeeper, the first start without Claude Code, then with it: a folder, Set up, the first task until it
+- **first**: Gatekeeper, the first start without Claude Code, then with it: the project Colia finds, Set up, the first task until it
   waits for the person, the phone page;
 - **removal**: `colia uninstall`: what it promises to remove is gone, the work stays;
-- **upgrade**: the older release with a project, two tasks and a talk, the newer over it, and all of it is still there.
+- **upgrade**: the older release with a project, two tasks and a talk, the newer over it, and all of it is still there;
+- **folder**: “Choose a Folder…” on the first start. Where macOS's folder window opens for no program, not run.
 
 OUT gets report.md, log.txt and a picture of each step. The report's first line says which chip really ran. Exit 0 green,
 1 red. A job that got no Mac never comes here: release-test.yml says "not run". Standard library only, Python 3.9."""
@@ -35,7 +36,7 @@ import urllib.request
 # What a green run does not cover, said in every report.
 NOT_COVERED = (
     "“New Project…” on the first start: in 0.1.0-preview.2 it says “Colia isn't running — start it, then try again”. The "
-    "test goes in by “Choose a Folder…” and says nothing about the other way until that is mended.",
+    "test takes the project Colia finds and says nothing about that button until it is mended.",
     "“Open Anyway” in System Settings, the browser's own download and macOS's permission questions: checked by hand.",
 )
 SOURCE = os.path.dirname(os.path.abspath(__file__))
@@ -53,6 +54,10 @@ class Red(Exception):
     """A step that did not come out, in words for the report."""
 
 
+class NotRun(Exception):
+    """A step this Mac itself cannot do: neither green nor red, and the report's first line names it."""
+
+
 class Test:
     def __init__(self, args):
         self.args = args
@@ -61,7 +66,7 @@ class Test:
         self.work = tempfile.mkdtemp(prefix="colia-release-")
         self.chip = subprocess.run(["uname", "-m"], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
         self.started = time.time()
-        self.rows, self.red = [], []
+        self.rows, self.red, self.not_run = [], [], []
         self.shots = 0
         self.probe_path = os.path.join(self.work, "probe")
         self.images = {}
@@ -127,6 +132,11 @@ class Test:
             try:
                 more = step() or ""
                 self.rows.append(("green", name, about, more, time.time() - begun))
+            except NotRun as e:
+                self.log(f"not run: {e}")
+                self.rows.append(("not run", name, about, str(e), time.time() - begun))
+                self.not_run.append(about)
+                return
             except Exception as e:  # a fault of the test itself is red too, and says so
                 why = str(e) if isinstance(e, Red) else f"the test itself failed: {type(e).__name__}: {e}"
                 self.log(f"RED: {why}")
@@ -334,7 +344,7 @@ class Test:
         self.quit_window()
 
     def set_up(self):
-        """With an agent on the Mac: a folder is chosen and Colia sets itself up"""
+        """With Claude Code on the Mac: Colia finds the project it was used in, and sets itself up"""
         self.person()
         self.through_the_welcome()
         if "shop" not in self.colia("projects"):
@@ -343,27 +353,6 @@ class Test:
 
     def through_the_welcome(self):
         self.open_window()
-        self.sees("Choose a Folder…")
-        self.opens_the_folder_window()
-        folder_window = "AXWindow “Open”"
-        self.sees(folder_window, limit=60)
-        self.picture("the-folder-window")
-        before = self.probe("windows")
-        self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
-        # Its field comes as a window of its own, late on a slow Mac: what is typed before that is lost.
-        end = time.time() + 15
-        while time.time() < end and self.probe("windows", quiet=True) == before:
-            time.sleep(0.5)
-        time.sleep(2)
-        self.probe("type", SHOP)
-        time.sleep(3)
-        self.picture("choosing-the-folder")
-        self.probe("windows")
-        self.probe("key", "36")
-        time.sleep(4)
-        self.picture("the-folder-chosen")
-        self.probe("key", "36")
-        self.until("the folder window goes", lambda: self.words() and folder_window not in self.words(), limit=30)
         self.sees("shop")
         self.picture("welcome-with-a-project")
         self.presses("Next")
@@ -394,13 +383,50 @@ class Test:
                 self.run("sample", self.pid(), "2", "-file", self.out + "/after-the-click.txt", limit=60, ok=False)
             time.sleep(1)
         said = self.run("log", "show", "--last", "2m", "--style", "compact", "--predicate",
-                 'process == "Colia" AND messageType >= 16 OR process CONTAINS "openAndSavePanel"', limit=90, ok=False)
+                 'process == "ColiaApp" AND messageType >= 16 OR process CONTAINS "openAndSavePanel"', limit=90, ok=False)
         with open(self.out + "/what-macos-logged.txt", "w", encoding="utf-8") as f:
             f.write(said[-300000:])
-        raise Red("“Choose a Folder…” was clicked and no folder window came in 60 s")
+        self.quit_window()
+        # Colia's fault, or this Mac's? A program that does nothing but open the same window tells.
+        plain = self.probe("panel", limit=90, ok=False)
+        if "opened after" in plain:
+            raise Red("“Choose a Folder…” was clicked and no folder window came in 60 s; for a plain program it did")
+        raise NotRun("macOS's folder window opens on this Mac for no program, so “Choose a Folder…” is to be tried by hand")
+
+    def folder(self):
+        """“Choose a Folder…” opens macOS's folder window, and the chosen folder is the project"""
+        self.quit_window()
+        self.install(self.args.new, marked=False)
+        self.colia("uninstall", "--yes", "--data", limit=120)
+        shutil.rmtree(HOME + "/.claude/projects", ignore_errors=True)  # else Colia offers the project by itself
+        self.open_window()
+        self.sees("Choose a Folder…")
+        self.opens_the_folder_window()
+        folder_window = "AXWindow “Open”"
+        self.sees(folder_window, limit=60)
+        self.picture("the-folder-window")
+        before = self.probe("windows")
+        self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
+        # Its field comes as a window of its own, late on a slow Mac: what is typed before that is lost.
+        end = time.time() + 15
+        while time.time() < end and self.probe("windows", quiet=True) == before:
+            time.sleep(0.5)
+        time.sleep(2)
+        self.probe("type", SHOP)
+        time.sleep(3)
+        self.picture("choosing-the-folder")
+        self.probe("windows")
+        self.probe("key", "36")
+        time.sleep(4)
+        self.picture("the-folder-chosen")
+        self.probe("key", "36")
+        self.until("the folder window goes", lambda: self.words() and folder_window not in self.words(), limit=30)
+        self.sees("shop")
+        self.picture("the-chosen-folder-is-the-project")
+        self.quit_window()
 
     def person(self):
-        """What a person has before Colia: git, a project, Claude Code with a setting of their own."""
+        """What a person has before Colia: git, a project, Claude Code used in it, with a setting of their own."""
         for key, value in (("user.name", "Ola"), ("user.email", "ola@example.com"), ("init.defaultBranch", "main")):
             self.run("git", "config", "--global", key, value)
         if not os.path.exists(SHOP):
@@ -411,7 +437,10 @@ class Test:
                 self.run("git", *words, cwd=SHOP)
         os.makedirs(HOME + "/.local/bin", exist_ok=True)
         shutil.copy(SOURCE + "/claude", HOME + "/.local/bin/claude")
-        os.makedirs(HOME + "/.claude", exist_ok=True)
+        talk = HOME + "/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", SHOP)
+        os.makedirs(talk, exist_ok=True)
+        with open(talk + "/5d0c0f5e-0000-4000-8000-000000000001.jsonl", "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": SHOP, "message": {"role": "user", "content": "Hello"}}) + "\n")
         if not os.path.exists(HOME + "/.claude/settings.json"):
             with open(HOME + "/.claude/settings.json", "w") as f:
                 json.dump({"model": "opus", "hooks": {"Stop": [{"hooks": [
@@ -586,6 +615,7 @@ class Test:
                     self.run(*words, ok=False) if os.path.exists(APP) else None
             if os.path.exists(self.probe_path):
                 self.part("upgrade", self.older, self.newer, self.kept)
+                self.part("folder", self.folder)
         self.report()
         shutil.rmtree(self.work, ignore_errors=True)
         return 1 if self.red else 0
@@ -594,6 +624,7 @@ class Test:
         system = subprocess.run(["sw_vers", "-productVersion"], stdout=subprocess.PIPE, universal_newlines=True).stdout
         other = "Intel" if self.chip == "arm64" else "Apple silicon"
         what = "RED at " + "; ".join(self.red) if self.red else "green"
+        what += "; not run: " + "; ".join(self.not_run) if self.not_run else ""
         ran = "Nothing was started" if self.args.here else f"Really run on {CHIPS[self.chip]}, macOS {system.strip()}"
         line = (f"{ran}: {what}. {'Both files' if self.args.here else 'The ' + other + ' file'} checked without running."
                 f" {self.args.new}, {time.time() - self.started:.0f} s.")

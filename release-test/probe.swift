@@ -163,6 +163,23 @@ case ("key", 2...3):
         e?.post(tap: .cghidEventTap)
         usleep(80_000)
     }
+case ("panel", 1):
+    // macOS's own folder window from a program that is nothing else: does it open on this Mac at all?
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    let begun = Date()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 60) { fail("no folder window in 60 s", 3) }
+    DispatchQueue.main.async {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.begin { _ in }
+        Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            guard panel.isVisible, panel.frame.height > 250 else { return }
+            print("the folder window opened after \(Int(Date().timeIntervalSince(begun))) s")
+            exit(0)
+        }
+    }
+    app.run()
 case ("web", 4):
     guard let url = URL(string: args[1]) else { fail("not an address: \(args[1])", 64) }
     let app = NSApplication.shared
