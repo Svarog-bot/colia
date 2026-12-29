@@ -1,0 +1,50 @@
+# The trial of scripts/release-trial/trial.sh on the Macs GitHub lends. Not in .github/workflows/ on purpose: a hosted Mac
+# costs money in a private repository. Its place is .github/workflows/trial.yml of the public one the person names, with
+# trial.sh and probe.swift in trial/. By hand only, no secrets, a token that only reads.
+name: Release trial
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RELEASE: https://github.com/coliahq/colia/releases/download/v0.1.0-preview.2
+
+jobs:
+  trial:
+    name: ${{ matrix.mac }}, run ${{ matrix.run }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-26-intel]
+        # Twice each: two jobs show whether each gets a machine of its own.
+        run: [1, 2]
+        include:
+          - mac: macos-26
+            file: Colia-0.1.0-preview.2-arm64.dmg
+            sum: 70e50699b1cee264c4f8b12abbcef971785bef0d02153f0de347cf87737f3625
+          - mac: macos-26-intel
+            file: Colia-0.1.0-preview.2-universal.dmg
+            sum: 0d96ef779d0023c3988c9b00df8423402ccae286b23307d08568bd214b79480d
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Trial
+        env:
+          TRIAL_DMG: ${{ env.RELEASE }}/${{ matrix.file }}
+          TRIAL_SHA256: ${{ matrix.sum }}
+        run: trial/trial.sh "$RUNNER_TEMP/result"
+      - name: The answers
+        if: always()
+        run: cat "$RUNNER_TEMP/result/report.md" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: ${{ matrix.mac }}-${{ matrix.run }}
+          path: ${{ runner.temp }}/result/
+          retention-days: 14
