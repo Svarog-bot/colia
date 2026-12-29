@@ -67,12 +67,12 @@ shot() { # <name>: the whole screen
 # 1. The machine, and whether anybody was here before.
 answer "Which Mac" "$(uname -m), macOS $(sw_vers -productVersion), $(sysctl -n hw.ncpu) cores, $(($(sysctl -n hw.memsize) / 1073741824)) GB"
 if [ -z "$HERE" ]; then
-    # Two jobs that shared a machine would find each other's mark, or show one start time and one machine number.
+    # Two jobs that shared a machine would find each other's mark or show one start. The machine's own number says
+    # nothing: GitHub's Intel Macs all carry the same one.
     mark=$HOME/colia-trial-was-here
     if [ -e "$mark" ]; then seen="NO: an earlier run's mark is here"; else seen="no mark of an earlier run"; fi
     touch "$mark"
-    machine=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/{print $4}' | shasum | cut -c1-10)
-    answer "Is it a new machine" "$seen; machine $machine, start $(sysctl -n kern.bootsessionuuid | cut -c1-8), up since $(sysctl -n kern.boottime | sed 's/.*} //')"
+    answer "Is it a new machine" "$seen; start $(sysctl -n kern.bootsessionuuid | cut -c1-8), up since $(sysctl -n kern.boottime | sed 's/.*} //')"
     traces=
     for p in "$HOME/.colia" /Applications/Colia.app "$HOME/Library/LaunchAgents/"*colia*; do [ ! -e "$p" ] || traces="$traces $p"; done
     answer "Anything of Colia before" "${traces:-nothing}"
@@ -124,7 +124,7 @@ xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1 ||
 log "the mark of a download on the app: $(xattr -p com.apple.quarantine "$APP")"
 app_pid() { pgrep -f "$APP/Contents/MacOS/ColiaApp" | head -1; }
 limit 150 open "$APP" >>"$OUT/log.txt" 2>&1 &
-# Gatekeeper reads the whole app first: 10 s on Apple silicon, over a minute on Intel.
+# Gatekeeper reads the whole app first: under 10 s on Apple silicon, 23 s on Intel.
 asked=$SECONDS
 agent=
 warning() { [ -n "$agent" ] && [ -n "$("$WORK/probe" windows "$agent")" ]; }

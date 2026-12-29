@@ -122,7 +122,9 @@ case ("windows", 1...2):
 case ("tree", 2):
     for n in nodes(pid(args[1])) {
         let f = n.frame
-        let place = "\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height))"
+        // SwiftUI gives some elements an endless or missing place, which Int() stops the program on.
+        let numbers = [f.origin.x, f.origin.y, f.size.width, f.size.height].map { Int(exactly: $0.rounded()) ?? -1 }
+        let place = "\(numbers[0]),\(numbers[1]) \(numbers[2])x\(numbers[3])"
         print(String(repeating: "  ", count: n.depth) + "\(n.role) “\(n.words)” \(place)")
     }
 case ("press", 3):
