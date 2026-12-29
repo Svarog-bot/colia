@@ -2,8 +2,9 @@
 # secrets, a token that only reads. Its place is .github/workflows/release-test.yml, with release-test-mac.yml beside it.
 #
 # GitHub drops a job that gets no Mac within 15 minutes, and often has none. Such a job is no answer: the next of its row
-# asks again, up to 12 times (three hours), and the jobs after one that got a Mac are skipped. "Result" says in its first
-# lines which chip really ran, and is red when a test was red or the base, Intel, did not run at all.
+# asks again, up to 12 times (three hours), and the jobs after one that got a Mac are skipped. "Result" is
+# the release's answer: Intel's, red when the test was red or never ran. It does not wait for Apple silicon, which has an
+# answer of its own beside it, red only when its test was. Each says in its first line which chip really ran.
 name: Release test
 
 on:
@@ -166,8 +167,28 @@ jobs:
     name: Result
     needs:
       [intel-1, intel-2, intel-3, intel-4, intel-5, intel-6,
-       intel-7, intel-8, intel-9, intel-10, intel-11, intel-12,
-       apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6,
+       intel-7, intel-8, intel-9, intel-10, intel-11, intel-12]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'END' | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
+          import json, os, sys
+          ran = [j for j in json.loads(os.environ["NEEDS"]).values() if j["outputs"].get("ran")]
+          if not ran:
+              print("Intel: NOT RUN, GitHub lent no Mac. This says nothing about the release.")
+              sys.exit(1)
+          print(ran[0]["outputs"].get("line") or "Intel: the test broke off, no report.")
+          sys.exit(ran[0]["result"] != "success")
+          END
+
+  apple-silicon:
+    name: Apple silicon
+    needs:
+      [apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6,
        apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10, apple-silicon-11, apple-silicon-12]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -178,13 +199,10 @@ jobs:
         run: |
           python3 - <<'END' | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
           import json, os, sys
-          needs, bad = json.loads(os.environ["NEEDS"]), False
-          for row, chip in (("intel", "Intel"), ("apple-silicon", "Apple silicon")):
-              ran = [j for name, j in needs.items() if name.startswith(row) and j["outputs"].get("ran")]
-              line = ran[0]["outputs"].get("line") if ran else None
-              green = bool(ran) and ran[0]["result"] == "success"
-              print("- " + (line or (f"{chip}: the test broke off, no report." if ran else
-                                     f"{chip}: NOT RUN, GitHub lent no Mac. This says nothing about the release.")))
-              bad = bad or (bool(ran) and not green) or (row == "intel" and not ran)
-          sys.exit(bad)
+          ran = [j for j in json.loads(os.environ["NEEDS"]).values() if j["outputs"].get("ran")]
+          if not ran:
+              print("Apple silicon: NOT RUN, GitHub lent no Mac. This says nothing about the release.")
+              sys.exit(0)
+          print(ran[0]["outputs"].get("line") or "Apple silicon: the test broke off, no report.")
+          sys.exit(ran[0]["result"] != "success")
           END

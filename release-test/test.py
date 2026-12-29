@@ -37,6 +37,7 @@ import urllib.request
 NOT_COVERED = (
     "“New Project…” on the first start: in 0.1.0-preview.2 it says “Colia isn't running — start it, then try again”. The "
     "test takes the project Colia finds and says nothing about that button until it is mended.",
+    "The first task's field takes a click first: in 0.1.0-preview.2 the cursor stands in a second, lower field.",
     "“Open Anyway” in System Settings, the browser's own download and macOS's permission questions: checked by hand.",
 )
 SOURCE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +53,10 @@ PARTS = ("ColiaApp", "colia", "coliad")
 
 class Red(Exception):
     """A step that did not come out, in words for the report."""
+
+
+class NoFolderWindow(Red):
+    """macOS's own folder window did not come."""
 
 
 class NotRun(Exception):
@@ -146,6 +151,15 @@ class Test:
                     self.look_closer()
                 return
 
+    def look_at_the_agent(self):
+        """What the agent and Colia think of each other, for whoever reads a red test."""
+        self.run("tail", "-40", HOME + "/stand-in.log", ok=False)
+        self.run("sh", "-c", f"'{MACOS}colia' events | tail -15", ok=False, cwd=SHOP)
+        self.colia("ls", ok=False, cwd=SHOP)
+        for pid in self.run("pgrep", "-f", ".local/bin/claude", ok=False, quiet=True).split():
+            self.run("ps", "-o", "pid,ppid,stat,etime,command", "-g", pid, ok=False)
+            self.run("sh", "-c", f"sample {pid} 1 2>/dev/null | grep -A45 'Call graph'", ok=False)
+
     def look_closer(self):
         try:
             self.picture("red")
@@ -153,8 +167,9 @@ class Test:
             self.log(str(e))
         if self.pid():
             self.probe("tree", self.pid(), ok=False)
-        for path in (HOME + "/stand-in.log", HOME + "/.colia/launchd.err.log"):
-            self.run("tail", "-40", path, ok=False)
+        self.run("tail", "-40", HOME + "/.colia/launchd.err.log", ok=False)
+        if os.path.exists(HOME + "/stand-in.log"):
+            self.look_at_the_agent()
 
     # The package.
 
@@ -386,15 +401,29 @@ class Test:
                  'process == "ColiaApp" AND messageType >= 16 OR process CONTAINS "openAndSavePanel"', limit=90, ok=False)
         with open(self.out + "/what-macos-logged.txt", "w", encoding="utf-8") as f:
             f.write(said[-300000:])
-        self.quit_window()
-        # Colia's fault, or this Mac's? A program that does nothing but open the same window tells.
-        plain = self.probe("panel", limit=90, ok=False)
-        if "opened after" in plain:
-            raise Red("“Choose a Folder…” was clicked and no folder window came in 60 s; for a plain program it did")
-        raise NotRun("macOS's folder window opens on this Mac for no program, so “Choose a Folder…” is to be tried by hand")
+        raise NoFolderWindow("“Choose a Folder…” was clicked and no folder window came in 60 s")
 
     def folder(self):
         """“Choose a Folder…” opens macOS's folder window, and the chosen folder is the project"""
+        try:
+            self.choose_a_folder()
+            why = None
+        except Red as e:
+            why = e
+            self.picture("choose-a-folder-red")
+        # Colia's fault, or this Mac's? A program that does nothing but open the same window tells, and its answer stands in
+        # every report: “not run” is earned by it, never assumed. It comes after Colia, whose first click it would help.
+        self.run("osascript", "-e", 'quit app "Colia"', limit=30, ok=False)
+        begun = time.time()
+        plain = self.probe("panel", limit=90, ok=False).strip()
+        self.rows.append(("control", "folder", "The same window from a program that does nothing else", plain,
+                          time.time() - begun))
+        if isinstance(why, NoFolderWindow) and "no folder window in 60 s" in plain:
+            raise NotRun(f"{why}; nor for a plain program on this Mac, so it is to be tried by hand")
+        if why:
+            raise why
+
+    def choose_a_folder(self):
         self.quit_window()
         self.install(self.args.new, marked=False)
         self.colia("uninstall", "--yes", "--data", limit=120)
@@ -405,19 +434,21 @@ class Test:
         folder_window = "AXWindow “Open”"
         self.sees(folder_window, limit=60)
         self.picture("the-folder-window")
-        before = self.probe("windows")
-        self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
-        # Its field comes as a window of its own, late on a slow Mac: what is typed before that is lost.
-        end = time.time() + 15
-        while time.time() < end and self.probe("windows", quiet=True) == before:
-            time.sleep(0.5)
-        time.sleep(2)
-        self.probe("type", SHOP)
+        def windows():
+            return len(self.probe("windows", self.pid(), quiet=True).splitlines())
+
+        before = windows()
+        self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder, whose field is a window of its own, late on a slow Mac
+        self.until("the field for a folder's path", lambda: windows() > before, limit=20)
         time.sleep(3)
-        self.picture("choosing-the-folder")
-        self.probe("windows")
-        self.probe("key", "36")
-        time.sleep(4)
+        for way in ("type", "paste"):  # a person does either; not every Mac here takes the typing in this field
+            self.probe(way, SHOP)
+            time.sleep(3)
+            self.picture("choosing-the-folder")
+            self.probe("key", "36")
+            time.sleep(4)
+            if windows() <= before:
+                break
         self.picture("the-folder-chosen")
         self.probe("key", "36")
         self.until("the folder window goes", lambda: self.words() and folder_window not in self.words(), limit=30)
@@ -464,6 +495,8 @@ class Test:
 
     def first_task(self):
         """The first task is typed, an agent does it, and it waits for the person"""
+        # A click first: in 0.1.0-preview.2 the cursor stands in a second field, under this one.
+        self.probe("field", self.pid(), "What should I do?")
         self.probe("type", "Write a greeting")
         time.sleep(1)
         self.picture("first-task-typed")
@@ -552,9 +585,15 @@ class Test:
                    limit=120)
         time.sleep(3)
         self.colia("say", "Is the greeting friendly enough?", cwd=SHOP)
-        self.talk("Please keep it short")
+        note = ""
+        try:
+            self.talk("Please keep it short")
+        except Red as e:  # the older release's own matter again, but worth knowing
+            note = f"in the older release {e}"
+            self.look_at_the_agent()
         self.picture("older-release")
         self.before = (self.tasks(), self.colia("channel", cwd=SHOP), self.name())
+        return note
 
     def name(self):
         found = re.search(r"@\w+", self.colia("ls", cwd=SHOP, ok=False))
@@ -608,7 +647,7 @@ class Test:
         self.part("package", self.download, self.packages, self.broken)
         if not self.args.here and len(self.images) == 3 and hasattr(self, "commit"):
             self.part("first", self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone)
-            if os.path.exists(SHOP + "/.colia/tasks"):
+            if self.tasks():
                 self.part("removal", self.removal)
             if self.red:  # the upgrade starts from a Mac without Colia, however far the first part came
                 for words in (["osascript", "-e", 'quit app "Colia"'], [MACOS + "colia", "uninstall", "--yes", "--data"]):

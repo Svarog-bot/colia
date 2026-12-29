@@ -102,6 +102,18 @@ func pid(_ word: String) -> pid_t { pid_t(word) ?? { fail("not a process number:
     exit(0)
 }
 
+func click(_ f: CGRect) {
+    let point = CGPoint(x: f.midX, y: f.midY)
+    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        else { fail("no mouse event could be made") }
+        if type != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
+        e.post(tap: .cghidEventTap)
+        usleep(150_000)
+    }
+    print("clicked at \(Int(point.x)),\(Int(point.y))")
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 switch (args.first ?? "", args.count) {
 case ("screen", 1):
@@ -133,26 +145,33 @@ case ("tree", 2):
 case ("press", 3):
     let result = AXUIElementPerformAction(button(pid(args[1]), args[2]).element, kAXPressAction as CFString)
     guard result == .success else { fail("the press was refused (\(result.rawValue))") }
-case ("click", 3):
-    let f = button(pid(args[1]), args[2]).frame
-    let point = CGPoint(x: f.midX, y: f.midY)
-    for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-        guard let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-        else { fail("no mouse event could be made") }
-        if type != .mouseMoved { e.setIntegerValueField(.mouseEventClickState, value: 1) }
-        e.post(tap: .cghidEventTap)
-        usleep(150_000)
-    }
-    print("clicked at \(Int(point.x)),\(Int(point.y))")
+case ("click", 3): click(button(pid(args[1]), args[2]).frame)
+case ("field", 3):
+    // The field under a heading: the first one after these words.
+    let all = nodes(pid(args[1]))
+    guard let heading = all.firstIndex(where: { $0.words == args[2] }),
+        let field = all[heading...].first(where: { $0.role == kAXTextAreaRole || $0.role == kAXTextFieldRole })
+    else { fail("no field under “\(args[2])”", 4) }
+    click(field.frame)
 case ("type", 2):
     for letter in args[1] {
         let units = Array(String(letter).utf16)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down)
             e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            e?.flags = []  // else a shortcut sent just before may still count as held
             e?.post(tap: .cghidEventTap)
             usleep(15_000)
         }
+    }
+case ("paste", 2):
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(args[1], forType: .string)
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: down)
+        e?.flags = .maskCommand
+        e?.post(tap: .cghidEventTap)
+        usleep(80_000)
     }
 case ("key", 2...3):
     guard let code = CGKeyCode(args[1]) else { fail("not a key code: \(args[1])", 64) }
