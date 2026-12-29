@@ -123,28 +123,37 @@ xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1 ||
     xattr -w com.apple.quarantine "$(xattr -p com.apple.quarantine "$DMG")" "$APP"
 log "the mark of a download on the app: $(xattr -p com.apple.quarantine "$APP")"
 app_pid() { pgrep -f "$APP/Contents/MacOS/ColiaApp" | head -1; }
-limit 15 open "$APP" >>"$OUT/log.txt" 2>&1 &
-sleep 10
+limit 150 open "$APP" >>"$OUT/log.txt" 2>&1 &
+# Gatekeeper reads the whole app first: 10 s on Apple silicon, over a minute on Intel.
+asked=$SECONDS
+agent=
+warning() { [ -n "$agent" ] && [ -n "$("$WORK/probe" windows "$agent")" ]; }
+until warning || [ -n "$(app_pid)" ] || [ $((SECONDS - asked)) -ge 120 ]; do
+    sleep 1
+    agent=$(pgrep -x CoreServicesUIAgent | head -1)
+done
+came=$((SECONDS - asked))
+sleep 2
 shot 02-gatekeeper
 run probe windows
-agent=$(pgrep -x CoreServicesUIAgent | head -1)
-[ -z "$agent" ] || run probe tree "$agent"
-if [ -n "$(app_pid)" ]; then
-    answer "Does Gatekeeper stop it" "a process of Colia is there; 02-gatekeeper.png shows whether it is held"
+if warning; then
+    run probe tree "$agent"
+    answer "Does Gatekeeper stop it" "yes, its warning came after $came s; 02-gatekeeper.png"
 else
-    answer "Does Gatekeeper stop it" "yes, Colia does not run; 02-gatekeeper.png"
+    answer "Does Gatekeeper stop it" "NO warning in $came s (Colia's process: $(app_pid)); 02-gatekeeper.png"
 fi
 # The warning is answered as a person answers it: while it stands, macOS opens Colia no second time (error -10673).
-if [ -n "$agent" ]; then
-    run probe click "$agent" Done
+if warning; then
+    said=$(probe click "$agent" Done 2>&1)
+    log "$said"
     for _ in $(seq 1 20); do
-        [ -n "$("$WORK/probe" windows "$agent")" ] || break
+        warning || break
         sleep 0.5
     done
-    if [ -z "$("$WORK/probe" windows "$agent")" ]; then
-        answer "Can the warning be answered" "yes, by a mouse click on Done"
+    if warning; then
+        answer "Can the warning be answered" "NO: it still stands; $said"
     else
-        answer "Can the warning be answered" "NO: it still stands after a click on Done"
+        answer "Can the warning be answered" "yes, it went after a mouse click on Done ($said)"
     fi
 fi
 wait # the first opening ends with its answer
@@ -154,10 +163,10 @@ sleep 2
 
 # 5. The first start.
 started=$SECONDS
-run limit 15 open "$APP"
+run limit 90 open "$APP"
 PID=
 window=
-for _ in $(seq 1 60); do
+for _ in $(seq 1 180); do
     PID=$(app_pid)
     [ -z "$PID" ] || window=$("$WORK/probe" windows "$PID" | awk -F'\t' '$4 == "layer 0"' | head -1)
     [ -z "$window" ] || break
@@ -166,7 +175,7 @@ done
 if [ -n "$window" ]; then
     answer "Does the window come up" "yes, after $((SECONDS - started)) s: $(printf '%s' "$window" | cut -f3)"
 else
-    answer "Does the window come up" "NO window in 30 s (process: ${PID:-none})"
+    answer "Does the window come up" "NO window in $((SECONDS - started)) s (process: ${PID:-none})"
 fi
 sleep 5
 shot 03-first-start
