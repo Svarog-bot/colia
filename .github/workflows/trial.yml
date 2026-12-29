@@ -13,6 +13,14 @@ env:
   RELEASE: https://github.com/coliahq/colia/releases/download/v0.1.0-preview.2
 
 jobs:
+  # When no Mac comes: does this account get any machine at all?
+  any-machine:
+    name: Any machine
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: uname -a
+
   trial:
     name: ${{ matrix.mac }}, run ${{ matrix.run }}
     strategy:
