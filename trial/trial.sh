@@ -134,9 +134,21 @@ if [ -n "$(app_pid)" ]; then
 else
     answer "Does Gatekeeper stop it" "yes, Colia does not run; 02-gatekeeper.png"
 fi
-# What a person does with "Open Anyway" in System Settings, done here by taking the mark away.
-pkill -x CoreServicesUIAgent
-pkill -f "$APP/Contents/MacOS/ColiaApp"
+# The warning is answered as a person answers it: while it stands, macOS opens Colia no second time (error -10673).
+if [ -n "$agent" ]; then
+    run probe click "$agent" Done
+    for _ in $(seq 1 20); do
+        [ -n "$("$WORK/probe" windows "$agent")" ] || break
+        sleep 0.5
+    done
+    if [ -z "$("$WORK/probe" windows "$agent")" ]; then
+        answer "Can the warning be answered" "yes, by a mouse click on Done"
+    else
+        answer "Can the warning be answered" "NO: it still stands after a click on Done"
+    fi
+fi
+wait # the first opening ends with its answer
+# "Open Anyway" in System Settings asks for a password; taking the mark away stands in for it.
 xattr -dr com.apple.quarantine "$APP"
 sleep 2
 
@@ -214,7 +226,7 @@ pair='[...document.querySelectorAll("button")].find(b => b.textContent.trim() ==
 page=$(probe web "http://127.0.0.1:7719/#pair=$code" "$pair" "$OUT/09-phone-page.png" 2>&1)
 log "${page//$code/…}"
 if [ -s "$OUT/09-phone-page.png" ]; then
-    answer "Does WebKit draw the phone page" "a picture came, 09-phone-page.png; the page says: $(printf '%s' "$page" | sed -n 's/^page says: //p' | cut -c1-80)"
+    answer "Does WebKit draw the phone page" "a picture came, 09-phone-page.png; the page says: $(printf '%s' "$page" | sed -n '/^page says: /,$p' | tr -s '\n' ' ' | cut -c11-150)"
 else
     answer "Does WebKit draw the phone page" NO
 fi

@@ -26,16 +26,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mac: [macos-26, macos-26-intel]
-        # Twice each: two jobs show whether each gets a machine of its own.
-        run: [1, 2]
+        # Apple silicon twice: two jobs show whether each gets a machine of its own. Intel by both its names: fewer are lent.
         include:
-          - mac: macos-26
-            file: Colia-0.1.0-preview.2-arm64.dmg
-            sum: 70e50699b1cee264c4f8b12abbcef971785bef0d02153f0de347cf87737f3625
-          - mac: macos-26-intel
-            file: Colia-0.1.0-preview.2-universal.dmg
-            sum: 0d96ef779d0023c3988c9b00df8423402ccae286b23307d08568bd214b79480d
+          - { mac: macos-26, run: 1, file: Colia-0.1.0-preview.2-arm64.dmg, sum: 70e50699b1cee264c4f8b12abbcef971785bef0d02153f0de347cf87737f3625 }
+          - { mac: macos-26, run: 2, file: Colia-0.1.0-preview.2-arm64.dmg, sum: 70e50699b1cee264c4f8b12abbcef971785bef0d02153f0de347cf87737f3625 }
+          - { mac: macos-26-intel, run: 1, file: Colia-0.1.0-preview.2-universal.dmg, sum: 0d96ef779d0023c3988c9b00df8423402ccae286b23307d08568bd214b79480d }
+          - { mac: macos-15-intel, run: 1, file: Colia-0.1.0-preview.2-universal.dmg, sum: 0d96ef779d0023c3988c9b00df8423402ccae286b23307d08568bd214b79480d }
     runs-on: ${{ matrix.mac }}
     timeout-minutes: 20
     steps:
