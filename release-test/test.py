@@ -308,6 +308,10 @@ class Test:
                    limit=90)
         time.sleep(3)
 
+    def forget_the_window(self):
+        """The window's own settings, which `uninstall` leaves: with them the first start is not a first one."""
+        self.run("defaults", "delete", "dev.colia.app", ok=False)
+
     def quit_window(self):
         if self.pid():
             self.run("osascript", "-e", 'quit app "Colia"', limit=30, ok=False)
@@ -430,36 +434,44 @@ class Test:
                  'process == "ColiaApp" AND messageType >= 16 OR process CONTAINS "openAndSavePanel"', limit=90, ok=False)
         with open(self.out + "/what-macos-logged.txt", "w", encoding="utf-8") as f:
             f.write(said[-300000:])
-        raise NoFolderWindow("“Choose a Folder…” was clicked and no folder window came in 60 s")
+        gave_up = "; macOS gave up waiting for its own helper program" if "semaphore timed out" in said else ""
+        raise NoFolderWindow("“Choose a Folder…” was clicked and no folder window came in 60 s" + gave_up)
 
     def folder(self):
         """“Choose a Folder…” opens macOS's folder window, and the chosen folder is the project"""
+        # Colia's fault, or this Mac's? A program that does nothing but open the same window tells, and its answer stands in
+        # every report: “not run” is earned by it, never assumed. Whoever comes first may find a cold Mac and warm it up for
+        # the other, so they take turns: Colia first in one run, the plain program in the next.
+        plain_first = int(os.environ.get("GITHUB_RUN_NUMBER", "1")) % 2 == 0
+        plain = self.plain_folder_window("before Colia") if plain_first else None
+        why = None
         try:
             self.choose_a_folder()
-            why = None
         except Red as e:
             why = e
             self.picture("choose-a-folder-red")
-        # Colia's fault, or this Mac's? A program that does nothing but open the same window tells, and its answer stands in
-        # every report: “not run” is earned by it, never assumed. It comes after Colia, whose first click it would help.
-        self.run("osascript", "-e", 'quit app "Colia"', limit=30, ok=False)
-        begun = time.time()
-        plain = self.probe("panel", limit=90, ok=False).strip()
-        self.rows.append(("control", "folder", "The same window from a program that does nothing else", plain,
-                          time.time() - begun))
+        plain = plain or self.plain_folder_window("after Colia")
+        if not why:
+            return ""
         if isinstance(why, NoFolderWindow) and "no folder window in 60 s" in plain:
             raise NotRun(f"{why}; nor for a plain program on this Mac, so it is to be tried by hand")
-        if isinstance(why, NoFolderWindow) and "opened after" in plain:
-            # It opens, late: this Mac may have been slow only the first time. Colia gets the same second chance.
-            self.choose_a_folder()
+        if isinstance(why, NoFolderWindow) and not plain_first and "opened after" in plain:
+            self.choose_a_folder()  # late, not never: the Mac may have been cold, so Colia gets the same second chance
             return f"only at the second try; the first: {why}"
-        if why:
-            raise why
+        raise why
+
+    def plain_folder_window(self, turn):
+        self.run("osascript", "-e", 'quit app "Colia"', limit=30, ok=False)
+        begun = time.time()
+        said = self.probe("panel", limit=90, ok=False).strip()
+        self.rows.append(("control", "folder", f"The same window from a program that does nothing else, {turn}", said, time.time() - begun))
+        return said
 
     def choose_a_folder(self):
         self.quit_window()
         self.install(self.args.new, marked=False)
         self.colia("uninstall", "--yes", "--data", limit=120)
+        self.forget_the_window()
         shutil.rmtree(HOME + "/.claude/projects", ignore_errors=True)  # else Colia offers the project by itself
         self.open_window()
         self.sees("Choose a Folder…")
@@ -606,6 +618,7 @@ class Test:
         for path in (HOME + "/.claude", HOME + "/.colia", HOME + "/stand-in.log"):
             shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.path.exists(path) and os.remove(path)
         self.quit_window()
+        self.forget_the_window()
         self.install(self.args.old, marked=False)
         self.person()
         try:
