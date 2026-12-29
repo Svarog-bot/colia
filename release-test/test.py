@@ -74,11 +74,12 @@ class Test:
         with open(os.path.join(self.out, "log.txt"), "a", encoding="utf-8") as f:
             f.write(line + "\n")
 
-    def run(self, *words, limit=60, ok=True, quiet=False, cwd=None):
+    def run(self, *words, limit=60, ok=True, quiet=False, cwd=None, env=None):
         """The command's output; with `ok` a failure is red."""
         try:
             done = subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  universal_newlines=True, errors="replace", timeout=limit, cwd=cwd)
+                                  universal_newlines=True, errors="replace", timeout=limit, cwd=cwd,
+                                  env=env)
             code, said = done.returncode, done.stdout
         except subprocess.TimeoutExpired:
             code, said = -1, f"no end in {limit} s"
@@ -90,7 +91,9 @@ class Test:
         return said
 
     def colia(self, *words, **more):
-        return self.run(MACOS + "colia", *words, **more)
+        """As from the person's Terminal, whose PATH has Claude Code: `daemon install` keeps that PATH for the agents."""
+        env = dict(os.environ, PATH=HOME + "/.local/bin:" + os.environ["PATH"])
+        return self.run(MACOS + "colia", *words, env=env, **more)
 
     def probe(self, *words, **more):
         return self.run(self.probe_path, *words, **more)
@@ -333,8 +336,10 @@ class Test:
         """With an agent on the Mac: a folder is chosen and Colia sets itself up"""
         self.person()
         self.open_window()
-        self.presses("Choose a Folder…")
-        time.sleep(2)
+        self.sees("Choose a Folder…")
+        # The mouse, not a press: the folder window holds the app up, so a press would wait for its answer in vain.
+        self.probe("click", self.pid(), "Choose a Folder…")
+        time.sleep(3)
         self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
         time.sleep(1.5)
         self.probe("type", SHOP)
