@@ -346,15 +346,26 @@ class Test:
         self.sees("Choose a Folder…")
         # The mouse, not a press: the folder window holds the app up, so a press would wait for its answer in vain.
         self.probe("click", self.pid(), "Choose a Folder…")
+        folder_window = "AXWindow “Open”"
+        self.sees(folder_window, limit=60)
         time.sleep(3)
+        self.picture("the-folder-window")
+        before = self.probe("windows")
         self.probe("key", "5", "cmd,shift")  # ⇧⌘G: go to a folder
-        time.sleep(1.5)
+        # Its field comes as a window of its own, late on a slow Mac: what is typed before that is lost.
+        end = time.time() + 15
+        while time.time() < end and self.probe("windows", quiet=True) == before:
+            time.sleep(0.5)
+        time.sleep(2)
         self.probe("type", SHOP)
-        time.sleep(1.5)
+        time.sleep(3)
         self.picture("choosing-the-folder")
+        self.probe("windows")
         self.probe("key", "36")
-        time.sleep(1.5)
+        time.sleep(4)
+        self.picture("the-folder-chosen")
         self.probe("key", "36")
+        self.until("the folder window goes", lambda: self.words() and folder_window not in self.words(), limit=30)
         self.sees("shop")
         self.picture("welcome-with-a-project")
         self.presses("Next")
