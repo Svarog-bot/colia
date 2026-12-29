@@ -55,6 +55,10 @@ class Red(Exception):
     """A step that did not come out, in words for the report."""
 
 
+class RedGoesOn(Red):
+    """Red, but the test has mended it by hand, so the steps after it still say something."""
+
+
 class NoFolderWindow(Red):
     """macOS's own folder window did not come."""
 
@@ -149,7 +153,8 @@ class Test:
                 self.red.append(f"{name}: {about}")
                 if not self.args.here:
                     self.look_closer()
-                return
+                if not isinstance(e, RedGoesOn):
+                    return
 
     def look_at_the_agent(self):
         """What the agent and Colia think of each other, for whoever reads a red test."""
@@ -333,9 +338,10 @@ class Test:
 
         def warning():
             agent = self.run("pgrep", "-x", "CoreServicesUIAgent", ok=False, quiet=True).split()
-            if agent and self.probe("windows", agent[0], quiet=True).strip():
-                return agent[0]
-            return None
+            if not agent or not self.probe("windows", agent[0], quiet=True).strip():
+                return None
+            said = self.probe("tree", agent[0], ok=False, quiet=True)  # first it is a bar, “Verifying “Colia”…”
+            return agent[0] if "AXStaticText" in said and "Verifying" not in said else None
         agent = self.until("Gatekeeper's warning", lambda: warning() or self.pid(), limit=300)
         if agent == self.pid():
             raise Red("Colia opened without a warning: is this release signed now? Then this step is to change")
@@ -361,10 +367,11 @@ class Test:
     def set_up(self):
         """With Claude Code on the Mac: Colia finds the project it was used in, and sets itself up"""
         self.person()
-        self.through_the_welcome()
+        note = self.through_the_welcome()
         if "shop" not in self.colia("projects"):
             raise Red("the project is not in `colia projects`")
         self.running(self.commit)
+        return note
 
     def through_the_welcome(self):
         self.open_window()
@@ -376,6 +383,13 @@ class Test:
         self.presses("Set up Colia")
         self.sees("What should I do?", limit=90)
         self.picture("set-up")
+        begun = time.time()
+
+        def connected():
+            with open(HOME + "/.claude/settings.json", encoding="utf-8") as f:
+                return "7717" in f.read()
+        self.until("Colia's lines in Claude Code's settings", connected, limit=60, every=0.5)
+        return f"Claude Code is connected {time.time() - begun:.0f} s after the first task's screen"
 
     def opens_the_folder_window(self):
         """The mouse, not a press: the folder window holds the app up, so a press would wait for its answer in vain. The
@@ -615,9 +629,15 @@ class Test:
         try:
             self.running(self.commit)
         except Red:
-            self.presses("Restart")
-            how = "after its button Restart"
-            self.running(self.commit)
+            try:
+                self.presses("Restart")
+                self.running(self.commit)
+                how = "after its button Restart"
+            except Red as e:
+                self.colia("daemon", "restart", limit=120)
+                self.running(self.commit)
+                time.sleep(5)
+                raise RedGoesOn(f"the older helper goes on under the new window ({e}); restarted by hand for the next step")
         time.sleep(5)
         self.picture("newer-release")
         return how
