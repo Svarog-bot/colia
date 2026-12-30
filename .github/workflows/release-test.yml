@@ -220,7 +220,8 @@ jobs:
     needs:
       [which, apple-silicon-1, apple-silicon-2, apple-silicon-3, apple-silicon-4, apple-silicon-5, apple-silicon-6,
        apple-silicon-7, apple-silicon-8, apple-silicon-9, apple-silicon-10, apple-silicon-11, apple-silicon-12]
-    if: ${{ !cancelled() }}
+    # Skipped, so grey, when no Mac came: a green tick would read as “works there”.
+    if: ${{ !cancelled() && join(needs.*.outputs.ran, '') != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -230,12 +231,7 @@ jobs:
           python3 - <<'END' | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
           import json, os, sys
           needs = json.loads(os.environ["NEEDS"])
-          if needs.pop("which")["result"] != "success":
-              sys.exit("NOT RUN: the release was not found, see “Which releases”.")
           ran = [j for j in needs.values() if j["outputs"].get("ran")]
-          if not ran:
-              print("Apple silicon: NOT RUN, GitHub lent no Mac. This says nothing about the release.")
-              sys.exit(0)
           print(ran[0]["outputs"].get("line") or "Apple silicon: the test broke off, no report.")
           sys.exit(ran[0]["result"] != "success")
           END

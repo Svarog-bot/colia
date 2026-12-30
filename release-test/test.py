@@ -8,9 +8,9 @@ It installs, starts and removes Colia for real, so it refuses any Mac but GitHub
 It works as a person does: the window is read and pressed through accessibility (probe.swift), the agent is a stand-in
 (`claude` beside this), the project is made up. The parts stand on their own, so a fault in one does not hide another:
 
-- **package**: the files of both chips against the sums on the release's page, the image, the seal, the parts and their
+- **package**: the files of both chips against the sums the release publishes, the image, the seal, the parts and their
   chip; then the same check on three copies broken on purpose, which has to stop at the right step;
-- **first**: Gatekeeper, the first start without Claude Code, then with it: the project Colia finds, Set up, the first task until it
+- **first**: macOS's word on the download (an unsigned app is stopped, a signed one asked about once), the first start without Claude Code, then with it: the project Colia finds, Set up, the first task until it
   waits for the person, the phone page;
 - **removal**: `colia uninstall`: what it promises to remove is gone, the work stays;
 - **upgrade**: the older release with a project, two tasks and a talk, the newer over it, and all of it is still there;
@@ -38,6 +38,8 @@ NOT_COVERED = (
     "“New Project…” on the first start: in 0.1.0-preview.2 it says “Colia isn't running — start it, then try again”. The "
     "test takes the project Colia finds and says nothing about that button until it is mended.",
     "The first task's field takes a click first: in 0.1.0-preview.2 the cursor stands in a second, lower field.",
+    "A Mac without Apple's developer tools, where Colia's first screen says “git is missing”: GitHub's Macs have them. By hand.",
+    "The window's own preferences: only Remove Colia in the window takes them away, `colia uninstall` leaves them. By hand.",
     "“Open Anyway” in System Settings, the browser's own download and macOS's permission questions: checked by hand.",
 )
 SOURCE = os.path.dirname(os.path.abspath(__file__))
@@ -77,7 +79,8 @@ class Test:
         self.chip = subprocess.run(["uname", "-m"], stdout=subprocess.PIPE, universal_newlines=True).stdout.strip()
         self.started = time.time()
         self.rows, self.red, self.not_run = [], [], []
-        self.shots = 0
+        self.asides = []  # what is green, but whoever reads only the first line has to know
+        self.shots, self.opened = 0, False
         self.probe_path = os.path.join(self.work, "probe")
         self.images = {}
         open(os.path.join(self.out, "log.txt"), "w").close()
@@ -99,6 +102,8 @@ class Test:
             code, said = done.returncode, done.stdout
         except subprocess.TimeoutExpired:
             code, said = -1, f"no end in {limit} s"
+        except OSError as e:  # the program is not there, as after a removal
+            code, said = 127, str(e)
         shown = " ".join(words).replace(self.work, "…")
         if not quiet:
             self.log(f"$ {shown} → {code}\n{said.strip()[:3000]}")
@@ -135,8 +140,8 @@ class Test:
         self.log(f"picture: {os.path.basename(path)}")
 
     def part(self, name, *steps):
-        """The steps one after another; the first red one ends this part, not the test."""
-        for step in steps:
+        """The steps one after another; the first red one ends this part, not the test. The rest are named as not reached."""
+        for at, step in enumerate(steps, 1):
             about, begun = step.__doc__.strip(), time.time()
             self.log(f"== {name}: {about}")
             try:
@@ -146,7 +151,7 @@ class Test:
                 self.log(f"not run: {e}")
                 self.rows.append(("not run", name, about, str(e), time.time() - begun))
                 self.not_run.append(about)
-                return
+                return self.unreached(name, "the step before it was not run", *steps[at:])
             except Exception as e:  # a fault of the test itself is red too, and says so
                 why = str(e) if isinstance(e, Red) else f"the test itself failed: {type(e).__name__}: {e}"
                 self.log(f"RED: {why}")
@@ -155,7 +160,11 @@ class Test:
                 if not self.args.here:
                     self.look_closer()
                 if not isinstance(e, RedGoesOn):
-                    return
+                    return self.unreached(name, "the step before it was red", *steps[at:])
+
+    def unreached(self, name, why, *steps):
+        for step in steps:
+            self.rows.append(("not reached", name, step.__doc__.strip(), why, 0))
 
     def look_at_the_agent(self):
         """What the agent and Colia think of each other, for whoever reads a red test."""
@@ -201,8 +210,12 @@ class Test:
         the sums on its page; `make release` makes a single one for both chips, with its sum in a file beside it."""
         with urllib.request.urlopen(f"{RELEASES}/tag/{tag}", timeout=60) as page:
             text = page.read().decode()
-        found, start = {}, "Colia-" + (tag[1:] if tag.startswith("v") else tag)
-        for kind, name in (("arm64", start + "-arm64.dmg"), ("universal", start + "-universal.dmg"), ("universal", start + ".dmg")):
+        # A candidate (v1.0.0-rc.1) carries the very file that goes out later as v1.0.0, so under that name too.
+        own = tag[1:] if tag.startswith("v") else tag
+        names = [(kind, f"Colia-{version}{end}.dmg") for version in dict.fromkeys((own, re.sub(r"-rc\.\d+$", "", own)))
+                 for kind, end in (("arm64", "-arm64"), ("universal", "-universal"), ("universal", ""))]
+        found = {}
+        for kind, name in names:
             said = re.search(r"\b([0-9a-f]{64})\s+" + re.escape(name), text)
             if not said:
                 beside = self.run("curl", "-fsSL", "--retry", "2", f"{RELEASES}/download/{tag}/{name}.sha256", ok=False, quiet=True)
@@ -315,6 +328,7 @@ class Test:
             self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", APP, quiet=True)
 
     def open_window(self):
+        self.opened = True
         self.run("open", APP, limit=120)
         self.until("Colia's window", lambda: self.pid() and "layer 0" in self.probe("windows", self.pid(), quiet=True),
                    limit=90)
@@ -343,14 +357,51 @@ class Test:
     # The first start.
 
     def gatekeeper(self):
-        """macOS stops the unsigned app, and says so in its own words"""
+        """macOS says of the download what it says of an app signed like this one"""
         self.run("xcrun", "swiftc", "-swift-version", "5", "-suppress-warnings", "-o", self.probe_path,
                  SOURCE + "/probe.swift", limit=300)
         for path in (APP, HOME + "/.colia", AGENT):
             if os.path.exists(path):
                 raise Red(f"this Mac is not clean: {path} is here")
         self.install(self.args.new, marked=True)
-        first = subprocess.Popen(["open", APP], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.opened = True
+        if "Authority=Developer ID Application" in self.run("codesign", "-dvv", APP):
+            how = self.opens_signed(APP, self.pid)
+            self.until("Colia's window", lambda: "layer 0" in self.probe("windows", self.pid(), quiet=True), limit=90)
+            self.quit_window()
+            self.forget_the_window()  # the next step is a first start again
+            return how
+        self.warned(APP, self.pid, "Not Opened", "Done")
+        # "Open Anyway" in System Settings asks for a password; taking the mark away stands in for it.
+        self.run("xattr", "-dr", "com.apple.quarantine", APP)
+        return "not signed by Apple: “Not Opened”; “Open Anyway” itself is checked by hand"
+
+    def signed_trial(self):
+        """Trial: a signed app of this Mac, marked as a download, takes the signed road"""
+        app = HOME + "/Applications/Google Chrome.app"
+        os.makedirs(HOME + "/Applications", exist_ok=True)
+        self.run("ditto", "/Applications/Google Chrome.app", app, limit=180)
+        self.run("xattr", "-dr", "com.apple.quarantine", app, ok=False, quiet=True)
+        self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", app)
+        if "Authority=Developer ID Application" not in self.run("codesign", "-dvv", app):
+            raise Red("the check for a signature does not see this one")
+        def pid():
+            return (self.run("pgrep", "-f", app + "/Contents/MacOS/", ok=False, quiet=True).split() or [None])[0]
+        try:
+            return self.opens_signed(app, pid)
+        finally:
+            self.run("pkill", "-f", app, ok=False)
+            shutil.rmtree(app, ignore_errors=True)
+
+    def opens_signed(self, app, pid):
+        """A signed app gets a question, once, and then opens. “Not Opened” is the fault: signed, but not notarised."""
+        self.warned(app, pid, "downloaded from", "Open")
+        self.until("the app after Open", pid, limit=90)
+        return "signed by Apple's rules: macOS asked once whether to open a download, and Open opened it"
+
+    def warned(self, app, pid, words, button):
+        """Opens the app, waits for macOS's own window, checks its words and presses its button."""
+        first = subprocess.Popen(["open", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         def warning():
             agent = self.run("pgrep", "-x", "CoreServicesUIAgent", ok=False, quiet=True).split()
@@ -358,19 +409,18 @@ class Test:
                 return None
             said = self.probe("tree", agent[0], ok=False, quiet=True)  # first it is a bar, “Verifying “Colia”…”
             return agent[0] if "AXStaticText" in said and "Verifying" not in said else None
-        agent = self.until("Gatekeeper's warning", lambda: warning() or self.pid(), limit=300)
-        if agent == self.pid():
-            raise Red("Colia opened without a warning: is this release signed now? Then this step is to change")
+        agent = self.until("macOS's window about the download", lambda: warning() or pid(), limit=300)
+        if agent == pid():
+            raise Red("the app opened without a word from macOS, although it is marked as a download")
         time.sleep(1)
         self.picture("gatekeeper")
-        if "Not Opened" not in self.probe("tree", agent):
-            raise Red("the warning says something else than “Not Opened”")
-        self.probe("click", agent, "Done")
-        self.until("the warning goes", lambda: not warning(), limit=20)
-        first.wait(timeout=30)
-        # "Open Anyway" in System Settings asks for a password; taking the mark away stands in for it.
-        self.run("xattr", "-dr", "com.apple.quarantine", APP)
-        return "“Open Anyway” itself is checked by hand"
+        said = self.probe("tree", agent)
+        if words not in said:
+            raise Red(f"macOS says something else than “{words}”: "
+                      + " ".join(re.findall(r"AXStaticText “(.*)” [-\d]", said))[:300])
+        self.probe("click", agent, button)
+        self.until("macOS's window goes", lambda: not warning(), limit=20)
+        first.wait(timeout=60)
 
     def welcome_bare(self):
         """The first start on a Mac without Claude Code says what is missing"""
@@ -469,6 +519,7 @@ class Test:
             raise NotRun(f"{why}; nor for a plain program on this Mac, so it is to be tried by hand")
         if isinstance(why, NoFolderWindow) and not plain_first and "opened after" in plain:
             self.choose_a_folder()  # late, not never: the Mac may have been cold, so Colia gets the same second chance
+            self.asides.append("“Choose a Folder…” opened only at the second try")
             return f"only at the second try; the first: {why}"
         raise why
 
@@ -552,6 +603,7 @@ class Test:
 
     def first_task(self):
         """The first task is typed, an agent does it, and it waits for the person"""
+        since = self.so_far()
         # A click first: in 0.1.0-preview.2 the cursor stands in a second field, under this one.
         self.probe("field", self.pid(), "What should I do?")
         self.probe("type", "Write a greeting")
@@ -561,9 +613,12 @@ class Test:
         self.until("the task is there", lambda: "Write a greeting" in [t for t, _ in self.tasks().values()], limit=40)
         self.picture("first-task-started")
         self.in_review()
-        time.sleep(3)
-        self.picture("first-task-waits")
+        self.until("the agent's turn ends", self.turns, limit=60)
+        self.heard(since, "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
         self.sees("Write a greeting")
+        self.until("the window says that the task waits", lambda: re.search(
+            "waiting for your review|Work to check", self.words()), limit=30)
+        self.picture("first-task-waits")
         if not self.run("git", "log", "--all", "--oneline", "--grep", "Add a greeting", cwd=SHOP).strip():
             raise Red("the agent's commit is in no branch of the project")
 
@@ -576,9 +631,32 @@ class Test:
     def in_review(self):
         self.until("the task waits for the person",
                    lambda: ("Write a greeting", "review") in self.tasks().values(), limit=120)
-        failed = re.search(r"^[\d.]+ (hook \w+ failed: .*)$", self.agent_said(), re.M)
+
+    def turns(self):
+        """How many turns the agent has ended, Colia's `Stop` included."""
+        return self.agent_said().count("the turn is over")
+
+    def heard(self, since, *events):
+        """Colia heard the agent: no line of its for Claude Code is missing or failed, and each event is in its own log.
+        Colia answers a call it does not trust with an empty 200, so only that log tells. `since`: the log as it was."""
+        with open(HOME + "/.claude/settings.json", encoding="utf-8") as f:
+            hooks = json.load(f).get("hooks", {})
+        for event in events:
+            own = [h for group in hooks.get(event, []) for h in group["hooks"] if "colia" in json.dumps(h).lower()]
+            if not own:
+                raise Red(f"Claude Code's settings have no line of Colia's for {event}")
+        failed = re.search(r"^[\d.]+ (hook \w+ failed: .*)$", self.agent_said()[since[0]:], re.M)
         if failed:
             raise Red(f"for the agent, Colia's {failed.group(1)}")
+        self.until("Colia's log has the agent's " + ", ".join(events),
+                   lambda: all(self.events().count(e) > since[1].count(e) for e in events), limit=20)
+
+    def events(self):
+        said = self.colia("events", "--limit", "500", cwd=SHOP, quiet=True)
+        return re.findall(r"^\S+\t\S+\t(\w+)", said, re.M)
+
+    def so_far(self):
+        return len(self.agent_said()), self.events()
 
     def phone(self):
         """The phone page pairs and shows the project"""
@@ -708,24 +786,47 @@ class Test:
         if self.name() != name:
             raise Red(f"the agent was {name}, now it is {self.name()}")
         self.sees("Write a greeting")
+        since, turns = self.so_far(), self.turns()
         self.talk("Thank you")
+        self.until("the agent's turn ends", lambda: self.turns() > turns, limit=60)
+        self.heard(since, "UserPromptSubmit", "Stop")
+        self.sees("Noted: Thank you")
         self.picture("after-the-upgrade")
-        return "the agent answered after it"
+        if "A task for later" not in self.words():
+            self.presses("Backlog")
+        self.sees("A task for later")
+        self.picture("the-second-task")
+        self.presses("#shop")
+        self.sees("Is the greeting friendly enough?")
+        self.picture("the-talk")
+        return "all of it is in the window too, and so is the agent's new answer"
 
     # The whole.
 
     def all(self):
+        first = (self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone)
+        upgrade = (self.older, self.newer, self.kept)
         self.part("package", self.download, self.packages, self.broken)
-        if not self.args.here and hasattr(self, "commit"):
-            self.part("first", self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone)
+        if self.args.here:
+            pass
+        elif not hasattr(self, "commit"):
+            self.unreached("everything else", "the package was red", *first, self.removal, *upgrade, self.folder)
+        else:
+            self.part("first", *first)
+            if os.path.exists(self.probe_path):
+                self.part("trial", self.signed_trial)
             if self.tasks():
                 self.part("removal", self.removal)
+            else:
+                self.unreached("removal", "there was no task whose stay could be checked", self.removal)
             if self.red:  # the upgrade starts from a Mac without Colia, however far the first part came
                 for words in (["osascript", "-e", 'quit app "Colia"'], [MACOS + "colia", "uninstall", "--yes", "--data"]):
                     self.run(*words, ok=False) if os.path.exists(APP) else None
             if os.path.exists(self.probe_path):
-                self.part("upgrade", self.older, self.newer, self.kept)
+                self.part("upgrade", *upgrade)
                 self.part("folder", self.folder)
+            else:
+                self.unreached("upgrade and folder", "the program that reads the window was not built", *upgrade, self.folder)
         self.report()
         shutil.rmtree(self.work, ignore_errors=True)
         return 1 if self.red else 0
@@ -733,12 +834,15 @@ class Test:
     def report(self):
         system = subprocess.run(["sw_vers", "-productVersion"], stdout=subprocess.PIPE, universal_newlines=True).stdout
         other = "Intel" if self.chip == "arm64" else "Apple silicon"
-        parts = "file" if len(self.images.get(self.args.new, {})) > 1 else "part"
         what = "RED at " + "; ".join(self.red) if self.red else "green"
         what += "; not run: " + "; ".join(self.not_run) if self.not_run else ""
-        ran = "Nothing was started" if self.args.here else f"Really run on {CHIPS[self.chip]}, macOS {system.strip()}"
-        line = (f"{ran}: {what}. {'The package' if self.args.here else f'The {other} {parts}'} checked without running."
-                f" {self.args.new}, {time.time() - self.started:.0f} s.")
+        what += "; but " + "; ".join(self.asides) if self.asides else ""
+        ran = f"Really run on {CHIPS[self.chip]}, macOS {system.strip()}" if self.opened else "Nothing was started"
+        looked = ""
+        if hasattr(self, "commit"):  # only then the files were opened and found whole
+            parts = "file" if len(self.images[self.args.new]) > 1 else "part"
+            looked = f" {'The package' if self.args.here else f'The {other} {parts}'} checked without running."
+        line = f"{ran}: {what}.{looked} {self.args.new}, {time.time() - self.started:.0f} s."
         with open(os.path.join(self.out, "report.md"), "w", encoding="utf-8") as f:
             f.write(line + "\n\n| | Part | Step | | Seconds |\n|---|---|---|---|---|\n")
             for state, name, about, more, took in self.rows:

@@ -40,7 +40,9 @@ class Agent:
             self.hooks = json.load(f).get("hooks", {})
 
     def hook(self, event, **more):
-        """Runs what the settings hold for this event, as Claude Code does. A hook that fails is said on the screen."""
+        """Runs what the settings hold for this event, as Claude Code does. A hook that fails is said on the screen. The
+        reason, when one of them refuses a tool."""
+        refused = None
         body = dict(hook_event_name=event, session_id=self.session, cwd=self.cwd, transcript_path=self.transcript,
                     permission_mode="default", **more)
         data = json.dumps(body).encode()
@@ -50,18 +52,28 @@ class Agent:
                     continue
                 try:
                     if hook["type"] == "http":
-                        headers = {k: os.path.expandvars(v) for k, v in hook.get("headers", {}).items()}
+                        # A header gets a variable's value only when the settings allow that name; else it is empty.
+                        allowed = hook.get("allowedEnvVars", [])
+                        headers = {k: re.sub(r"\$\{?(\w+)\}?", lambda m: os.environ.get(m[1], "") if m[1] in allowed else "", v)
+                                   for k, v in hook.get("headers", {}).items()}
                         headers["Content-Type"] = "application/json"
-                        urllib.request.urlopen(urllib.request.Request(hook["url"], data, headers), timeout=5).read()
+                        reply = urllib.request.urlopen(urllib.request.Request(hook["url"], data, headers), timeout=5).read()
                     else:
-                        subprocess.run(hook["command"], shell=True, input=data, timeout=10, check=True,
-                                       stdout=subprocess.DEVNULL)
+                        reply = subprocess.run(hook["command"], shell=True, input=data, timeout=10, check=True,
+                                               stdout=subprocess.PIPE).stdout
+                    own = json.loads(reply).get("hookSpecificOutput", {}) if reply.strip().startswith(b"{") else {}
+                    if own.get("permissionDecision") == "deny":
+                        refused = own.get("permissionDecisionReason") or "no reason given"
                 except Exception as e:  # whatever it is, the test's reader has to see it
                     self.say(f"hook {event} failed: {e}")
+        return refused
 
-    def say(self, text):
+    def note(self, text):
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(f"{time.time():.1f} {text.strip()}\n")
+
+    def say(self, text):
+        self.note(text)
         sys.stdout.write(text.replace("\n", "\r\n") + "\r\n")
         sys.stdout.flush()
 
@@ -86,11 +98,15 @@ class Agent:
         self.row("assistant", [{"type": "text", "text": said}])
         self.say("\n⏺ " + said + "\n\n❯ ")
         self.hook("Stop", stop_hook_active=False, last_assistant_message=said)
+        self.note("the turn is over")
 
     def command(self, *words):
         shown = " ".join(words)
         about = {"tool_name": "Bash", "tool_input": {"command": shown}, "tool_use_id": "toolu_" + uuid.uuid4().hex[:20]}
-        self.hook("PreToolUse", **about)
+        refused = self.hook("PreToolUse", **about)
+        if refused:  # nothing this small task does may be refused, so the test counts it as a failure
+            self.say(f"hook PreToolUse failed: it refused `{shown}`: {refused}")
+            return 1
         try:
             done = subprocess.run(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   universal_newlines=True)
