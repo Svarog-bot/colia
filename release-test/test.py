@@ -62,6 +62,16 @@ class RedGoesOn(Red):
     """Red, but the test has mended it by hand, so the steps after it still say something."""
 
 
+class NotReached(Exception):
+    """What this step looks at never came about, for a reason another red step names."""
+
+
+def alone(step):
+    """The steps after this one do not need it: when it is red, they are still tried."""
+    step.alone = True
+    return step
+
+
 class NoFolderWindow(Red):
     """macOS's own folder window did not come."""
 
@@ -106,7 +116,8 @@ class Test:
             code, said = 127, str(e)
         shown = " ".join(words).replace(self.work, "…")
         if not quiet:
-            self.log(f"$ {shown} → {code}\n{said.strip()[:20000 if words[1:2] == ("tree",) else 3000]}")
+            most = 20000 if "tree" in words else 3000  # what the window holds is what a red step is understood by
+            self.log(f"$ {shown} → {code}\n{said.strip()[:most]}")
         if ok and code:
             raise Red(f"`{shown[:120]}` failed: {said.strip()[-300:]}")
         return said
@@ -140,13 +151,16 @@ class Test:
         self.log(f"picture: {os.path.basename(path)}")
 
     def part(self, name, *steps):
-        """The steps one after another; the first red one ends this part, not the test. The rest are named as not reached."""
+        """The steps one after another. A red one ends this part, not the test, and the rest are named as not reached; unless
+        the rest can do without it."""
         for at, step in enumerate(steps, 1):
             about, begun = step.__doc__.strip(), time.time()
             self.log(f"== {name}: {about}")
             try:
                 more = step() or ""
                 self.rows.append(("green", name, about, more, time.time() - begun))
+            except NotReached as e:
+                self.unreached(name, str(e), step)
             except NotRun as e:
                 self.log(f"not run: {e}")
                 self.rows.append(("not run", name, about, str(e), time.time() - begun))
@@ -159,7 +173,7 @@ class Test:
                 self.red.append(f"{name}: {about}")
                 if not self.args.here:
                     self.look_closer()
-                if not isinstance(e, RedGoesOn):
+                if not isinstance(e, RedGoesOn) and not getattr(step, "alone", False):
                     return self.unreached(name, "the step before it was red", *steps[at:])
 
     def unreached(self, name, why, *steps):
@@ -345,7 +359,12 @@ class Test:
     def quit_window(self):
         if self.pid():
             self.run("osascript", "-e", 'quit app "Colia"', limit=30, ok=False)
-            self.until("the window closes", lambda: not self.pid(), limit=30)
+            try:
+                self.until("the window closes", lambda: not self.pid(), limit=30)
+            except Red:
+                self.asides.append("once Colia did not quit when asked and was ended by force")
+                self.run("pkill", "-9", "-f", MACOS + "ColiaApp$", ok=False)  # the window alone, not the helper
+                time.sleep(2)
 
     def words(self):
         return self.probe("tree", self.pid(), ok=False, quiet=True) if self.pid() else ""
@@ -360,25 +379,34 @@ class Test:
 
     # The first start.
 
-    def gatekeeper(self):
-        """macOS says of the download what it says of an app signed like this one"""
+    def reader(self):
+        """The Mac is clean, and the program that reads the window is built"""
         self.run("xcrun", "swiftc", "-swift-version", "5", "-suppress-warnings", "-o", self.probe_path,
                  SOURCE + "/probe.swift", limit=300)
         for path in (APP, HOME + "/.colia", AGENT):
             if os.path.exists(path):
                 raise Red(f"this Mac is not clean: {path} is here")
+
+    @alone
+    def gatekeeper(self):
+        """macOS says of the download what it says of an app signed like this one"""
         self.install(self.args.new, marked=True)
+        try:
+            return self.asked_about_the_download()
+        finally:  # whatever came of it, the next step is a first start, from the app's own place
+            self.run("pkill", "-9", "-f", "/Colia.app/Contents/MacOS/ColiaApp", ok=False)
+            self.run("xattr", "-dr", "com.apple.quarantine", APP, ok=False)
+            self.forget_the_window()
+
+    def asked_about_the_download(self):
         self.opened = True
         if "Authority=Developer ID Application" in self.run("codesign", "-dvv", APP):
-            how = self.opens_signed(APP, "ColiaApp")
-            self.run("xattr", "-dr", "com.apple.quarantine", APP)  # from here on it runs from its own place
-            self.forget_the_window()  # the next step is a first start again
-            return how
+            return self.opens_signed(APP, "ColiaApp")
         self.warned(APP, "ColiaApp", "Not Opened", "Done")
-        # "Open Anyway" in System Settings asks for a password; taking the mark away stands in for it.
-        self.run("xattr", "-dr", "com.apple.quarantine", APP)
+        # "Open Anyway" in System Settings asks for a password; the mark taken away after this step stands in for it.
         return "not signed by Apple: “Not Opened”; “Open Anyway” itself is checked by hand"
 
+    @alone
     def signed_trial(self):
         """Trial: a signed app of this Mac, marked as a download, takes the signed road"""
         app = HOME + "/Applications/Google Chrome.app"
@@ -438,13 +466,16 @@ class Test:
         self.until("macOS's window goes", lambda: not warning(), limit=20)
         first.wait(timeout=60)
 
+    @alone
     def welcome_bare(self):
         """The first start on a Mac without Claude Code says what is missing"""
-        self.open_window()
-        self.sees("What I found on this Mac")
-        self.sees("No Claude Code")
-        self.picture("welcome-without-claude")
-        self.quit_window()
+        try:
+            self.open_window()
+            self.sees("What I found on this Mac")
+            self.sees("No Claude Code")
+            self.picture("welcome-without-claude")
+        finally:
+            self.quit_window()
 
     def set_up(self):
         """With Claude Code on the Mac: Colia finds the project it was used in, and sets itself up"""
@@ -617,9 +648,10 @@ class Test:
                 found[name[:-3]] = (title.group(1).strip('"'), status.group(1))
         return found
 
+    @alone
     def first_task(self):
         """The first task is typed, an agent does it, and it waits for the person"""
-        since = self.so_far()
+        self.since = self.so_far()
         # A click first: in 0.1.0-preview.2 the cursor stands in a second field, under this one.
         self.probe("field", self.pid(), "What should I do?")
         self.probe("type", "Write a greeting")
@@ -630,13 +662,25 @@ class Test:
         self.picture("first-task-started")
         self.in_review()
         self.until("the agent's turn ends", self.turns, limit=60)
-        self.heard(since, "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
-        self.sees("Write a greeting")
-        self.until("the window says that the task waits", lambda: re.search(
-            "waiting for your review|Work to check", self.words()), limit=30)
         self.picture("first-task-waits")
         if not self.run("git", "log", "--all", "--oneline", "--grep", "Add a greeting", cwd=SHOP).strip():
             raise Red("the agent's commit is in no branch of the project")
+
+    @alone
+    def first_task_seen(self):
+        """The window says that the first task waits for the person"""
+        if ("Write a greeting", "review") not in self.tasks().values():
+            raise NotReached("the task did not come so far")
+        self.sees("Write a greeting")
+        self.until("the window says that the task waits", lambda: re.search(
+            "waiting for your review|Work to check", self.words()), limit=30)
+
+    @alone
+    def first_task_heard(self):
+        """Colia heard each step of the agent, from its start to the end of its turn"""
+        if not self.turns():
+            raise NotReached("the agent ended no turn")
+        self.heard(self.since, "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop")
 
     def agent_said(self):
         if not os.path.exists(HOME + "/stand-in.log"):
@@ -788,6 +832,7 @@ class Test:
         self.picture("newer-release")
         return how
 
+    @alone
     def kept(self):
         """The project, both tasks and the talk are still there, and the agent goes on"""
         tasks, channel, name = self.before
@@ -802,34 +847,57 @@ class Test:
             raise Red(f"gone from the channel: {posts[0] - posts[1] or 'the question, already before the upgrade'}")
         if self.name() != name:
             raise Red(f"the agent was {name}, now it is {self.name()}")
-        self.sees("Write a greeting")
-        since, turns = self.so_far(), self.turns()
+        self.since, turns = self.so_far(), self.turns()
         self.talk("Thank you")
         self.until("the agent's turn ends", lambda: self.turns() > turns, limit=60)
-        self.heard(since, "UserPromptSubmit", "Stop")
-        self.sees("Noted: Thank you")
         self.picture("after-the-upgrade")
+
+    @alone
+    def kept_heard(self):
+        """After the upgrade Colia still hears the agent"""
+        self.answered()
+        self.heard(self.since, "UserPromptSubmit", "Stop")
+
+    def answered(self):
+        if "Noted: Thank you" not in self.agent_said():
+            raise NotReached("the agent was not asked, or did not answer")
+
+    @alone
+    def kept_answer(self):
+        """After the upgrade the window shows the task and the agent's new answer"""
+        self.answered()
+        self.sees("Write a greeting")
+        self.sees("Noted: Thank you")
+
+    @alone
+    def kept_talk(self):
+        """After the upgrade the window shows what was said before it"""
         self.presses("#shop")
         self.sees("Is the greeting friendly enough?")
         self.picture("the-talk")
+
+    @alone
+    def kept_later(self):
+        """After the upgrade the window shows the second task"""
         if "A task for later" not in self.words():
             self.presses("Backlog")
         self.sees("A task for later")
         self.picture("the-second-task")
-        return "all of it is in the window too, and so is the agent's new answer"
 
     # The whole.
 
     def all(self):
-        first = (self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.phone)
-        upgrade = (self.older, self.newer, self.kept)
+        first = (self.gatekeeper, self.welcome_bare, self.set_up, self.first_task, self.first_task_seen, self.first_task_heard,
+                 self.phone)
+        upgrade = (self.older, self.newer, self.kept, self.kept_heard, self.kept_answer, self.kept_talk, self.kept_later)
+        self.since = (0, [])
         self.part("package", self.download, self.packages, self.broken)
         if self.args.here:
             pass
         elif not hasattr(self, "commit"):
-            self.unreached("everything else", "the package was red", *first, self.removal, *upgrade, self.folder)
+            self.unreached("everything else", "the package was red", self.reader, *first, self.removal, *upgrade, self.folder)
         else:
-            self.part("first", *first)
+            self.part("first", self.reader, *first)
             if os.path.exists(self.probe_path):
                 self.part("trial", self.signed_trial)
             if self.tasks():
