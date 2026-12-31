@@ -324,8 +324,13 @@ class Test:
         self.mounted(self.images[tag][self.kind(self.images[tag])],
                      lambda place: self.run("ditto", place + "/Colia.app", APP, limit=180, quiet=True))
         self.run("xattr", "-dr", "com.apple.quarantine", APP, ok=False, quiet=True)
-        if marked:  # what a browser puts on a download, and curl does not
-            self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", APP, quiet=True)
+        if marked:
+            self.mark(APP)
+
+    def mark(self, app):
+        """What a browser puts on a download and curl does not (0081), as Finder leaves it on an app the person has dragged
+        to its folder (0100). Without the second, macOS runs a hidden copy from another place, which no person here meets."""
+        self.run("xattr", "-w", "com.apple.quarantine", f"0181;{int(time.time()):x};Safari;", app, quiet=True)
 
     def open_window(self):
         self.opened = True
@@ -378,11 +383,21 @@ class Test:
 
     def signed_trial(self):
         """Trial: a signed app of this Mac, marked as a download, takes the signed road"""
-        app = HOME + "/Applications/Google Chrome.app"
+        name = "Google Chrome.app"
+        app, download = HOME + "/Applications/" + name, self.work + "/download"
         os.makedirs(HOME + "/Applications", exist_ok=True)
-        self.run("ditto", "/Applications/Google Chrome.app", app, limit=180)
+        os.makedirs(download)
+        # For comparison: what Finder itself makes of the mark when it moves an app.
+        self.run("ditto", "/Applications/" + name, download + "/" + name, limit=180)
+        self.run("xattr", "-dr", "com.apple.quarantine", download + "/" + name, ok=False, quiet=True)
+        self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", download + "/" + name)
+        self.run("osascript", "-e", f'tell application "Finder" to move (POSIX file "{download}/{name}" as alias) to '
+                 f'(POSIX file "{HOME}/Desktop" as alias)', limit=90, ok=False)
+        self.run("xattr", "-p", "com.apple.quarantine", HOME + "/Desktop/" + name, ok=False)
+        shutil.rmtree(HOME + "/Desktop/" + name, ignore_errors=True)
+        self.run("ditto", "/Applications/" + name, app, limit=180)
         self.run("xattr", "-dr", "com.apple.quarantine", app, ok=False, quiet=True)
-        self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", app)
+        self.mark(app)
         if "Authority=Developer ID Application" not in self.run("codesign", "-dvv", app):
             raise Red("the check for a signature does not see this one")
         def pid():
@@ -390,7 +405,8 @@ class Test:
         try:
             return self.opens_signed(app, pid)
         finally:
-            self.run("pkill", "-f", app, ok=False)
+            self.run("sh", "-c", "ps -axo args= | grep 'MacOS/Google Chrome' | grep -v grep | cut -c1-200 | head -3", ok=False)
+            self.run("pkill", "-f", "Google Chrome", ok=False)
             shutil.rmtree(app, ignore_errors=True)
 
     def opens_signed(self, app, pid):
@@ -642,7 +658,8 @@ class Test:
         with open(HOME + "/.claude/settings.json", encoding="utf-8") as f:
             hooks = json.load(f).get("hooks", {})
         for event in events:
-            own = [h for group in hooks.get(event, []) for h in group["hooks"] if "colia" in json.dumps(h).lower()]
+            own = [h for group in hooks.get(event, []) for h in group["hooks"]
+                   if re.search("colia|:7717/", json.dumps(h), re.I)]
             if not own:
                 raise Red(f"Claude Code's settings have no line of Colia's for {event}")
         failed = re.search(r"^[\d.]+ (hook \w+ failed: .*)$", self.agent_said()[since[0]:], re.M)
@@ -682,7 +699,7 @@ class Test:
         left = [p for p in (HOME + "/.colia", AGENT) if os.path.exists(p)]
         with open(HOME + "/.claude/settings.json", encoding="utf-8") as f:
             settings = f.read()
-        if "colia" in settings.lower():
+        if re.search("colia|:7717/", settings, re.I):
             left.append("Colia's lines in Claude Code's settings")
         skills = HOME + "/.claude/skills"
         left += [s for s in (os.listdir(skills) if os.path.isdir(skills) else []) if s.startswith("colia")]
@@ -792,13 +809,13 @@ class Test:
         self.heard(since, "UserPromptSubmit", "Stop")
         self.sees("Noted: Thank you")
         self.picture("after-the-upgrade")
+        self.presses("#shop")
+        self.sees("Is the greeting friendly enough?")
+        self.picture("the-talk")
         if "A task for later" not in self.words():
             self.presses("Backlog")
         self.sees("A task for later")
         self.picture("the-second-task")
-        self.presses("#shop")
-        self.sees("Is the greeting friendly enough?")
-        self.picture("the-talk")
         return "all of it is in the window too, and so is the agent's new answer"
 
     # The whole.
