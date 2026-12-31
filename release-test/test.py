@@ -106,7 +106,7 @@ class Test:
             code, said = 127, str(e)
         shown = " ".join(words).replace(self.work, "…")
         if not quiet:
-            self.log(f"$ {shown} → {code}\n{said.strip()[:3000]}")
+            self.log(f"$ {shown} → {code}\n{said.strip()[:20000 if words[1:2] == ("tree",) else 3000]}")
         if ok and code:
             raise Red(f"`{shown[:120]}` failed: {said.strip()[-300:]}")
         return said
@@ -328,9 +328,8 @@ class Test:
             self.mark(APP)
 
     def mark(self, app):
-        """What a browser puts on a download and curl does not (0081), as Finder leaves it on an app the person has dragged
-        to its folder (0100). Without the second, macOS runs a hidden copy from another place, which no person here meets."""
-        self.run("xattr", "-w", "com.apple.quarantine", f"0181;{int(time.time()):x};Safari;", app, quiet=True)
+        """What a browser puts on a download and curl does not. Finder leaves it as it is when it moves the app."""
+        self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", app, quiet=True)
 
     def open_window(self):
         self.opened = True
@@ -371,51 +370,52 @@ class Test:
         self.install(self.args.new, marked=True)
         self.opened = True
         if "Authority=Developer ID Application" in self.run("codesign", "-dvv", APP):
-            how = self.opens_signed(APP, self.pid)
-            self.until("Colia's window", lambda: "layer 0" in self.probe("windows", self.pid(), quiet=True), limit=90)
-            self.quit_window()
+            how = self.opens_signed(APP, "ColiaApp")
+            self.run("xattr", "-dr", "com.apple.quarantine", APP)  # from here on it runs from its own place
             self.forget_the_window()  # the next step is a first start again
             return how
-        self.warned(APP, self.pid, "Not Opened", "Done")
+        self.warned(APP, "ColiaApp", "Not Opened", "Done")
         # "Open Anyway" in System Settings asks for a password; taking the mark away stands in for it.
         self.run("xattr", "-dr", "com.apple.quarantine", APP)
         return "not signed by Apple: “Not Opened”; “Open Anyway” itself is checked by hand"
 
     def signed_trial(self):
         """Trial: a signed app of this Mac, marked as a download, takes the signed road"""
-        name = "Google Chrome.app"
-        app, download = HOME + "/Applications/" + name, self.work + "/download"
+        app = HOME + "/Applications/Google Chrome.app"
         os.makedirs(HOME + "/Applications", exist_ok=True)
-        os.makedirs(download)
-        # For comparison: what Finder itself makes of the mark when it moves an app.
-        self.run("ditto", "/Applications/" + name, download + "/" + name, limit=180)
-        self.run("xattr", "-dr", "com.apple.quarantine", download + "/" + name, ok=False, quiet=True)
-        self.run("xattr", "-w", "com.apple.quarantine", f"0081;{int(time.time()):x};Safari;", download + "/" + name)
-        self.run("osascript", "-e", f'tell application "Finder" to move (POSIX file "{download}/{name}" as alias) to '
-                 f'(POSIX file "{HOME}/Desktop" as alias)', limit=90, ok=False)
-        self.run("xattr", "-p", "com.apple.quarantine", HOME + "/Desktop/" + name, ok=False)
-        shutil.rmtree(HOME + "/Desktop/" + name, ignore_errors=True)
-        self.run("ditto", "/Applications/" + name, app, limit=180)
+        self.run("ditto", "/Applications/Google Chrome.app", app, limit=180)
         self.run("xattr", "-dr", "com.apple.quarantine", app, ok=False, quiet=True)
         self.mark(app)
         if "Authority=Developer ID Application" not in self.run("codesign", "-dvv", app):
             raise Red("the check for a signature does not see this one")
-        def pid():
-            return (self.run("pgrep", "-f", app + "/Contents/MacOS/", ok=False, quiet=True).split() or [None])[0]
         try:
-            return self.opens_signed(app, pid)
+            return self.opens_signed(app, "Google Chrome")
         finally:
             self.run("sh", "-c", "ps -axo args= | grep 'MacOS/Google Chrome' | grep -v grep | cut -c1-200 | head -3", ok=False)
             self.run("pkill", "-f", "Google Chrome", ok=False)
             shutil.rmtree(app, ignore_errors=True)
 
-    def opens_signed(self, app, pid):
+    def opens_signed(self, app, program):
         """A signed app gets a question, once, and then opens. “Not Opened” is the fault: signed, but not notarised."""
-        self.warned(app, pid, "downloaded from", "Open")
-        self.until("the app after Open", pid, limit=90)
-        return "signed by Apple's rules: macOS asked once whether to open a download, and Open opened it"
+        self.warned(app, program, "downloaded from", "Open")
+        number, place = self.until("the app after Open", lambda: self.runs(app, program), limit=90)
+        self.until("its window", lambda: "layer 0" in self.probe("windows", number, quiet=True), limit=90)
+        self.picture("opened-after-the-question")
+        self.log(f"it runs from {place}")
+        self.run("kill", number)
+        self.until("the app ends", lambda: not self.runs(app, program), limit=30)
+        return "signed: macOS asked once whether to open a download, and Open opened it"
 
-    def warned(self, app, pid, words, button):
+    def runs(self, app, program):
+        """The app's process and where it runs from: macOS runs a marked app from a hidden copy, at a path of its own."""
+        end = f"/{os.path.basename(app)}/Contents/MacOS/{program}"
+        for line in self.run("ps", "-axo", "pid=,args=", quiet=True).splitlines():
+            number, _, args = line.strip().partition(" ")
+            if args.strip().startswith("/") and args.strip().endswith(end):
+                return number, args.strip()
+        return None
+
+    def warned(self, app, program, words, button):
         """Opens the app, waits for macOS's own window, checks its words and presses its button."""
         first = subprocess.Popen(["open", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -425,8 +425,8 @@ class Test:
                 return None
             said = self.probe("tree", agent[0], ok=False, quiet=True)  # first it is a bar, “Verifying “Colia”…”
             return agent[0] if "AXStaticText" in said and "Verifying" not in said else None
-        agent = self.until("macOS's window about the download", lambda: warning() or pid(), limit=300)
-        if agent == pid():
+        agent = self.until("macOS's window about the download", lambda: warning() or self.runs(app, program), limit=300)
+        if not isinstance(agent, str):
             raise Red("the app opened without a word from macOS, although it is marked as a download")
         time.sleep(1)
         self.picture("gatekeeper")
